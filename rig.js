@@ -179,7 +179,14 @@ export class Puppet {
   // rhythm: { db: music beats elapsed this step, pos: music beat position, period: seconds per beat }
   update(dt, input, view, rhythm) {
     // --- signature dance (kiprah): the hand still carries the gapit, the choreography layers on top
-    if (input.danceTrigger && !this.dance) this.startDance(rhythm);
+    if (input.hold) {
+      this.dance = null;
+      for (const spring of Object.values(this.dSpring)) spring.snap(0);
+      this.danceOffset = [0, 0];
+      this.danceTilt = 0;
+    } else if (input.danceTrigger && !this.dance) {
+      this.startDance(rhythm);
+    }
     let D = null, w = 0;
     if (this.dance) {
       const d = this.dance;
@@ -200,6 +207,17 @@ export class Puppet {
     const fwd = -this.facing; // screen-x direction the face looks
     const kS = this.scale / this.baseScale;
     this.time += dt;
+    if (input.hold) {
+      // The player's hands left the stage: stop the body and rods exactly
+      // where they are. Without this the springs keep drifting toward the
+      // last target and the character appears to move on its own.
+      this.bodyTarget = [this.pos.x, this.pos.y];
+      this.pos.sx.v = 0;
+      this.pos.sy.v = 0;
+      this.tilt.v = 0;
+      this.depth.v = 0;
+      this.prevVel = [0, 0];
+    }
     // snaps → springs (overshoot + rebound); off the dance the springs relax back to zero
     const ds = this.dSpring;
     ds.x.step(D ? w * D.x : 0, dt);
@@ -227,9 +245,10 @@ export class Puppet {
 
     // lean: hand roll + the top lagging behind the motion (the dance supplies its own lean)
     const lean = clamp(-vx * 0.00018, -0.14, 0.14);
-    this.tilt.stepAngle(clamp(((input.tilt ?? 0) + lean) * (1 - w), -0.5, 0.5), dt);
-
-    this.depth.step(lerp(input.depth ?? 0, D ? D.depth : 0, w), dt);
+    if (!input.hold) {
+      this.tilt.stepAngle(clamp(((input.tilt ?? 0) + lean) * (1 - w), -0.5, 0.5), dt);
+      this.depth.step(lerp(input.depth ?? 0, D ? D.depth : 0, w), dt);
+    }
     this.scale = this.baseScale * (1 + 0.14 * this.depth.x);
 
     // walking bob when travelling sideways
@@ -311,7 +330,13 @@ export class Puppet {
       const shoulderW = side === 'L' ? sL : sR;
       const spec = specs[side];
       let tgt;
-      if (spec?.type === 'rel') {
+      if (input.hold && arm.initialized) {
+        // No hands on stage: freeze the rods where they are instead of
+        // drifting back to rest or swaying with the character's idle.
+        arm.target.sx.v = 0;
+        arm.target.sy.v = 0;
+        tgt = [arm.target.x, arm.target.y];
+      } else if (spec?.type === 'rel') {
         const g = (arm.Lu + arm.Lf) * this.scale * this.char.scale * 0.82;
         tgt = [shoulderW[0] + spec.dx * g, shoulderW[1] + spec.dy * g];
       } else if (spec?.type === 'abs') {

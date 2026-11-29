@@ -28,8 +28,11 @@ export class HandTracker {
       baseOptions: { modelAssetPath: MODEL_URL, delegate },
       runningMode: 'VIDEO',
       numHands: 2,
+      // Keep the thresholds at the model's normal level. Lower values make a
+      // face, sleeve, or background shape look like a hand and move a puppet
+      // even when the player's hands are not on stage.
       minHandDetectionConfidence: 0.55,
-      minHandPresenceConfidence: 0.55,
+      minHandPresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
     });
     try {
@@ -41,6 +44,19 @@ export class HandTracker {
       this.delegate = 'CPU';
     }
     this.ready = true;
+  }
+
+  stop() {
+    this.ready = false;
+    this.landmarker?.close();
+    this.landmarker = null;
+    this.lastVideoTime = -1;
+    this.lastTs = 0;
+    const stream = this.video.srcObject;
+    if (stream instanceof MediaStream) {
+      for (const track of stream.getTracks()) track.stop();
+    }
+    this.video.srcObject = null;
   }
 
   get aspect() {

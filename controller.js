@@ -1,15 +1,16 @@
 import { OneEuro, clamp } from './math.js';
 
 // Landmark indices (MediaPipe hand model)
-const WRIST = 0, THUMB_MCP = 2, THUMB_TIP = 4, INDEX_MCP = 5, INDEX_TIP = 8, MIDDLE_MCP = 9, RING_MCP = 13, PINKY_MCP = 17, PINKY_TIP = 20;
+const WRIST = 0, THUMB_MCP = 2, THUMB_TIP = 4, INDEX_MCP = 5, INDEX_TIP = 8, MIDDLE_MCP = 9, MIDDLE_TIP = 12, RING_MCP = 13, PINKY_MCP = 17, PINKY_TIP = 20;
 
 export const FINGER_PAIRS = {
   'thumb-index': { a: THUMB_TIP, aBase: THUMB_MCP, b: INDEX_TIP, bBase: INDEX_MCP },
+  'index-middle': { a: INDEX_TIP, aBase: INDEX_MCP, b: MIDDLE_TIP, bBase: MIDDLE_MCP },
   'thumb-pinky': { a: THUMB_TIP, aBase: THUMB_MCP, b: PINKY_TIP, bBase: PINKY_MCP },
   'index-pinky': { a: INDEX_TIP, aBase: INDEX_MCP, b: PINKY_TIP, bBase: PINKY_MCP },
 };
 
-const LOST_MS = 320;
+const LOST_MS = 220;
 const PINKY_HOLD_MS = 300; // hold the little-finger sign this long to start the dance
 const PINKY_REARM_MS = 350; // …and drop it this long before it can trigger again
 
@@ -20,6 +21,7 @@ function makeSlot() {
     lastSeen: 0,
     lastTs: 0,
     rawPalm: null,
+    handedness: null,
     f: { px: pos(), py: pos(), ax: pos(), ay: pos(), bx: pos(), by: pos(), size: new OneEuro(0.7, 1.5), roll: new OneEuro(1.2, 2.5) },
     leftIsA: true,
     role: null, // which puppet this hand drives (two-puppet mode)
@@ -37,6 +39,8 @@ function resetSlot(s) {
   s.active = false;
   s.data = null;
   s.rawPalm = null;
+  s.handedness = null;
+  s.landmarks = null;
   s.role = null;
   s.pinky = false;
   s.pinkyOn = 0;
@@ -58,8 +62,15 @@ function analyze(lms, aspect, pair) {
   // "show the little finger": pinky up, index/middle/ring folded (the ring finger is allowed to lag — it's tied to the pinky)
   const pinkySign =
     pinky.tipPip > 1.12 && pinky.tipMcp > 1.4 && index.tipPip < 1.02 && middle.tipPip < 1.02 && ring.tipPip < 1.12;
+  const wristMiddle = d(WRIST, MIDDLE_MCP);
+  const mcpWidth = d(INDEX_MCP, PINKY_MCP);
+  // A real hand has a wrist-to-middle-knuckle length comparable to its
+  // knuckle width. Degenerate detections (often faces or sleeves) do not.
+  const plausible = wristMiddle > 1e-5 && mcpWidth > 1e-5
+    && wristMiddle / mcpWidth > 0.45 && wristMiddle / mcpWidth < 2.5;
   return {
     pinkySign,
+    plausible,
     palm: avg(WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP),
     size: Math.max(d(WRIST, MIDDLE_MCP), d(INDEX_MCP, PINKY_MCP) * 1.3),
     roll: Math.atan2(P[MIDDLE_MCP][0] - P[WRIST][0], -(P[MIDDLE_MCP][1] - P[WRIST][1])),
@@ -112,24 +123,57 @@ export class Controller {
     const { result, ts } = det;
     const aspect = this.tracker.aspect;
     const pair = FINGER_PAIRS[this.settings.fingers];
-    const hands = result.landmarks.map((lm) => ({ lm, h: analyze(lm, aspect, pair) }));
+    const handednesses = result.handedness ?? result.handednesses;
+    const hands = result.landmarks.map((lm, index) => {
+      const category = handednesses?.[index]?.[0];
+      return {
+        lm,
+        h: analyze(lm, aspect, pair),
+        handedness: category?.categoryName ?? null,
+        score: category?.score ?? 1,
+      };
+    }).filter(({ h, score }) => {
+      // MediaPipe can report a face, sleeve, or background shape as a hand.
+      // Ignore low-confidence, tiny, or geometrically implausible detections
+      // instead of letting a phantom hand move a puppet.
+      if (score < 0.5 || !h.plausible || h.size < 0.03) return false;
+      const nx = h.palm[0] / aspect;
+      return nx > -0.1 && nx < 1.1 && h.palm[1] > -0.1 && h.palm[1] < 1.1;
+    });
 
-    // associate detections with persistent slots by palm distance
-    const used = new Set();
+    // Associate by palm motion, using MediaPipe handedness to prevent slot swaps
+    // when the hands cross or pass close to each other.
     const assign = new Map();
-    const dist = (s, h) => (s.rawPalm ? Math.hypot(s.rawPalm[0] - h.palm[0], s.rawPalm[1] - h.palm[1]) : 1e9);
-    const pairs = [];
-    hands.forEach((hd, hi) => this.slots.forEach((s, si) => pairs.push({ hi, si, d: s.active ? dist(s, hd.h) : 1e6 + si })));
-    pairs.sort((p, q) => p.d - q.d);
-    for (const p of pairs) {
-      if (assign.has(p.hi) || used.has(p.si)) continue;
-      assign.set(p.hi, p.si);
-      used.add(p.si);
+    const cost = (s, hand, slotIndex) => {
+      // A fresh slot is preferable to stretching an old track across the frame
+      // after a hand disappears and a different hand enters.
+      if (!s.active || !s.rawPalm) return 0.5 + slotIndex * 0.01;
+      let score = Math.hypot(s.rawPalm[0] - hand.h.palm[0], s.rawPalm[1] - hand.h.palm[1]);
+      if (s.handedness && hand.handedness) {
+        score += s.handedness === hand.handedness ? -0.08 : 0.35;
+      }
+      return score;
+    };
+    if (hands.length === 1) {
+      const slotIndex = this.slots
+        .map((slot, index) => ({ index, score: cost(slot, hands[0], index) }))
+        .sort((a, b) => a.score - b.score)[0].index;
+      assign.set(0, slotIndex);
+    } else if (hands.length >= 2) {
+      const straight = cost(this.slots[0], hands[0], 0) + cost(this.slots[1], hands[1], 1);
+      const crossed = cost(this.slots[1], hands[0], 1) + cost(this.slots[0], hands[1], 0);
+      if (straight <= crossed) {
+        assign.set(0, 0);
+        assign.set(1, 1);
+      } else {
+        assign.set(0, 1);
+        assign.set(1, 0);
+      }
     }
 
     for (const [hi, si] of assign) {
       const s = this.slots[si];
-      const { h, lm } = hands[hi];
+      const { h, lm, handedness } = hands[hi];
       const dt = s.active ? clamp((ts - s.lastTs) / 1000, 1 / 240, 0.2) : 1 / 30;
       // little-finger sign → one dance per showing (must be held briefly, then released to re-arm)
       s.pinky = h.pinkySign;
@@ -151,6 +195,7 @@ export class Controller {
       s.lastSeen = ts;
       s.lastTs = ts;
       s.rawPalm = h.palm;
+      if (handedness) s.handedness = handedness;
       s.landmarks = lm;
       const f = s.f;
       // which finger sits on the screen-left, with hysteresis so crossings don't swap arms
@@ -228,7 +273,7 @@ export class Controller {
       s.role = s.data.palm[0] / this.tracker.aspect < 0.5 ? 0 : 1;
     }
     this.status.mode = active.length ? 'two puppets' : 'no hands';
-    const out = [{ active: false }, { active: false }];
+    const out = [{ active: false, hold: true }, { active: false, hold: true }];
     for (const { s } of active) out[s.role] = this.handInput(s, view, `p${s.role}`);
     return out;
   }
@@ -237,7 +282,7 @@ export class Controller {
     if (!active.length) {
       this.bodySlot = -1;
       this.status.mode = 'no hands';
-      return [{ active: false }];
+      return [{ active: false, hold: true }];
     }
     if (active.length === 1) {
       this.bodySlot = active[0].i;

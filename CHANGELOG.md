@@ -1,0 +1,111 @@
+# Catatan Perubahan
+
+Catatan perubahan untuk proyek Wayang Kulit Interaktif. Format mengikuti pola
+Keep a Changelog. Belum ada nomor rilis resmi yang ditetapkan, jadi perubahan
+terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
+
+## [Unreleased] - 2026-11-29
+
+### Ditambahkan
+
+- Mode **Bermain dengan Wayang Fisik** dengan pemilihan port Arduino melalui
+  Web Serial pada 115200 baud.
+- Pemeriksaan balasan status Nano sebelum permainan fisik dapat dimulai.
+- Form kalibrasi steps/mm, konfirmasi posisi kereta di tengah, dan tombol mulai,
+  hentikan, serta putuskan koneksi.
+- Panel status langsung untuk gestur tangan dan posisi rel X/Y.
+- Kontrol fisik berbasis kamera: posisi wayang virtual di layar menjadi acuan
+  target rel; kepal dan telapak mengatur pose servo.
+- Batas target gerak browser ±110 mm dari titik awal, dengan target gerak kecil
+  bertahap dan pembaruan status Nano.
+- Pemeriksaan keselamatan kedua menolak setiap perintah `G` di luar ±110 mm dan
+  menghentikan sesi bila status posisi Nano sudah berada di luar batas web.
+- Pesan error serial yang menampilkan perintah atau balasan yang gagal untuk
+  membantu diagnosis.
+- Terjemahan Indonesia dan English untuk tampilan mode wayang fisik.
+- Penyesuaian hand tracking: pencocokan dua tangan mempertimbangkan identitas
+  handedness MediaPipe dan perpindahan telapak agar kontrol tidak mudah tertukar.
+- Ambang confidence deteksi/presence/tracking tangan sedikit dilonggarkan untuk
+  membantu webcam dengan pencahayaan atau occlusion yang kurang ideal.
+
+### Diubah
+
+- Halaman mode fisik kini meminta konfirmasi bahwa rel berada di tengah dan
+  kalibrasinya sudah diuji sebelum mengizinkan permainan dimulai.
+- Koneksi serial tidak langsung menggerakkan motor; pengguna harus menekan
+  tombol mulai secara eksplisit.
+- Saat memainkan mode fisik, gerak rel mengikuti perpindahan horizontal wayang
+  virtual di panggung. Wayang kanan dipetakan ke rel X dan wayang kiri ke rel Y.
+- Kontrol serial membersihkan balasan lama, memperpanjang batas waktu respons,
+  dan tidak langsung menghentikan sesi jika firmware menolak target karena
+  gerakan sebelumnya masih berlangsung.
+- Permintaan status Nano (`?`) dicoba ulang sekali setelah timeout; balasan
+  status dengan format yang tidak dikenal ditampilkan agar diagnosis lebih jelas.
+- Parser status menerima varian firmware `ST X=.. Y=.. S=.. SY=.. CX=.. CY=.. B=..`
+  selain format `SX=.. SY=..`. Nilai kalibrasi yang tidak tersedia atau nol
+  dikirim ulang melalui `KX`/`KY`, bukan dianggap sudah sama.
+- Satu balasan status yang terlambat atau tidak dikenali tidak lagi langsung
+  menghentikan sesi; posisi tidak diketahui berarti tidak ada perintah gerak,
+  dan status dicoba lagi pada pembaruan berikutnya.
+- Perintah setup opsional (`K`, `C`, `F`, `A`, `V`, `T`, `S`) yang ditolak
+  dengan `ERR` tidak membatalkan sesi; firmware memakai pengaturan yang ada.
+  Timeout komunikasi tetap menghentikan sesi.
+- Balasan perintah menerima `OK` maupun baris status (`ST ...`) sebagai tanda
+  diterima, mengikuti perilaku `wayang_stepper.py`; baris `ERR` tetap ditolak.
+- Tampilan kontrol fisik disesuaikan untuk layar kecil dan navigasi keyboard.
+
+### Diperbaiki
+
+- Alur mulai dan berhenti permainan fisik serta pemutusan port serial.
+- Penanganan kegagalan kamera, status Nano, dan balasan perintah serial.
+- Penghentian sesi saat pengguna memutus koneksi ketika permainan sedang aktif.
+- Target yang melewati batas internal firmware (misalnya
+  `ERR batas X maksimal 10.0`) tidak lagi menghentikan sesi. Batas dibaca dari
+  balasan, target dibatasi ulang, dan gerak dicoba lagi; batas yang diketahui
+  ditampilkan di panel pertunjukan.
+- Status posisi yang tidak masuk akal seperti `X=-2590 mm` menjeda pengiriman
+  gerak, mengirim perintah berhenti sekali, dan menampilkan peringatan di panel
+  tanpa menutup sesi atau membawa pengguna keluar dari layar bermain fisik.
+- Lengan/badan wayang diam di posisi terakhir ketika tidak ada tangan yang
+  terdeteksi. Perintah gerak rel tidak dikirim tanpa setidaknya satu tangan
+  terlacak; deteksi MediaPipe difilter berdasarkan confidence dan bentuk tangan.
+- Mode bermain fisik menggunakan telunjuk + jari tengah untuk tongkat lengan.
+  Pengaturan jari untuk kamera/menu lain disimpan dan dipulihkan setelah sesi.
+- Panel bermain fisik dipadatkan di bawah kontrol panggung; petunjuk gestur dan
+  posisi rel dapat dibuka saat dibutuhkan, sementara tombol Stop tetap terlihat.
+- Dialog persiapan Wayang Fisik diringkas: kartu koneksi lebih pendek, kalibrasi
+  lebih padat, dan tombol mulai tetap terjangkau saat konten discroll.
+- Gestur di mode fisik benar-benar mengendalikan rel: satu jari menggerakkan
+  maju, dua jari mundur; kepalan mengangkat lengan servo dan telapak terbuka
+  mengembalikannya. Gerakan wayang di layar kini dipetakan ke rel fisik dengan
+  langkah kecil, dan gestur maju/mundur menggeser wayang virtual agar keduanya
+  tetap sinkron.
+
+### Pengujian
+
+- Pemeriksaan sintaks JavaScript pada `main.js`, `tracking.js`, dan `i18n.js`.
+- Uji parser status dengan contoh balasan `ST X=.. Y=.. S=.. SY=..` dan format
+  `SX=.. SY=..`, termasuk nilai kalibrasi yang hilang.
+- Uji pembacaan batas dari balasan `ERR batas X maksimal 10.0`, pembatasan
+  target, dan percobaan ulang tanpa menghentikan sesi.
+- Uji pemetaan gerak layar ke mm: satu jari menghasilkan target maju dan dua
+  jari target mundur; target tetap berada dalam batas firmware.
+- Uji controller tanpa tangan dan dengan landmark palsu: output tetap `hold`;
+  uji `Puppet` memastikan badan dan lengan tidak bergeser saat `hold`.
+- Pemeriksaan dasar struktur HTML dan ID duplikat.
+- `git diff --check` pada berkas yang diperbarui.
+- **Belum diuji pada perangkat fisik.** Firmware yang terpasang di Nano belum
+  dicocokkan atau diverifikasi, dan sketch di folder Arduino belum dipastikan
+  sebagai program yang sedang digunakan.
+
+### Catatan kompatibilitas dan keselamatan
+
+- Mode serial memerlukan browser yang mendukung Web Serial dan halaman HTTPS
+  atau `localhost`; aplikasi dijalankan melalui server lokal, bukan `file://`.
+- Membuka port dapat mereset Nano. Posisikan kereta di tengah sebelum memilih
+  port, dan jangan menganggap pembacaan posisi nol sebagai sensor posisi fisik.
+- Batas ±110 mm pada browser adalah batas perangkat lunak; ini bukan pengganti
+  limit switch atau pemeriksaan mekanik.
+- Uji awal harus dilakukan dengan lintasan kosong, pengawasan orang dewasa, dan
+  sakelar daya yang mudah dijangkau. Jangan memakai port yang sama bersamaan
+  dengan Serial Monitor atau program Python.

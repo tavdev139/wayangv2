@@ -1,12 +1,12 @@
 import { Renderer, STAGE_W, STAGE_H } from './renderer.js';
-import { Puppet } from './rig.js';
+import { Puppet } from './rig.js?v=20261129-physical-sync';
 import { CHARACTERS, CHARACTER_LIST, CHARACTER_LORE, DEFAULT_CHARACTER, DEFAULT_PAIR, characterTextures } from './characters.js';
-import { HandTracker } from './tracking.js';
-import { Controller } from './controller.js';
+import { HandTracker } from './tracking.js?v=20261129-physical-sync';
+import { Controller } from './controller.js?v=20261129-physical-sync';
 import { BackgroundMusic, BeatClock } from './audio.js';
 import { Affine, clamp, noise1, smoothstep } from './math.js';
 import { STORIES, storyInputs, storySpeakerInputs } from './stories.js';
-import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js';
+import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js?v=20261129-physical-sync';
 
 const $ = (id) => document.getElementById(id);
 applyTranslations();
@@ -367,6 +367,40 @@ const characterGalleryModal = $('character-gallery-modal');
 const characterGalleryGrid = $('character-gallery-grid');
 const practiceModal = $('practice-modal');
 const physicalPlayModal = $('physical-play-modal');
+const physicalLivePanel = $('physical-live-panel');
+let physicalSerialPort = null;
+let physicalSerialConnection = null;
+let physicalPortStatusKey = 'physical.status-idle';
+let physicalDisconnectListener = null;
+let physicalProtocolReady = false;
+let physicalSessionActive = false;
+let physicalSessionTimer = null;
+let physicalPreviousSource = 'demo';
+let physicalPreviousCharacterMode = 'two';
+let physicalPreviousFingerMode = 'thumb-index';
+let physicalReturnToStart = false;
+let physicalLastStatus = { X: 0, Y: 0, B: 0 };
+let physicalStatusBusy = false;
+let physicalStatusFailures = 0;
+let physicalPositionWarning = null;
+let physicalPositionHalted = false;
+const physicalGestureState = {
+  left: { candidate: null, count: 0, active: null, lastSeen: 0, pose: null },
+  right: { candidate: null, count: 0, active: null, lastSeen: 0, pose: null },
+};
+const physicalSlotRoles = [null, null];
+const physicalAxisGesture = { X: null, Y: null };
+const physicalAxisDirection = { X: 1, Y: 1 };
+const physicalServoTargets = [0, 0, 0, 0];
+const physicalServoSent = [0, 0, 0, 0];
+const PHYSICAL_WEB_LIMIT_MM = 110;
+const PHYSICAL_LIMIT_MARGIN_MM = 0.1;
+const physicalFirmwareLimits = { X: null, Y: null };
+const PHYSICAL_SYNC_MAX_STEP_MM = 1.5;
+const PHYSICAL_GESTURE_SPEED_MM_S = 10;
+let physicalScreenOrigin = { X: null, Y: null };
+let physicalMotorOrigin = { X: 0, Y: 0 };
+const physicalGestureOffset = { X: 0, Y: 0 };
 const practiceCoach = $('practice-coach');
 const storyList = $('story-list');
 const storyPlayback = $('story-playback');
@@ -1056,7 +1090,7 @@ function advanceStory(dt, nowSeconds) {
   if (storyState.story.interactive) {
     inputs = controller.update(nowSeconds, view);
     inputs = inputs.map((input, index) => {
-      if (input.active !== false) return input;
+      if (input.active !== false || input.hold) return input;
       const idle = controller.idleInput(time, index);
       idle.body = null;
       idle.tilt = Math.sin(time * 0.55 + index) * 0.015;
@@ -1136,11 +1170,701 @@ function closeCharacterGallery() {
   if (characterGalleryModal.open) characterGalleryModal.close();
 }
 function openPhysicalPlay() {
+  if (physicalSessionActive) {
+    physicalLivePanel.focus();
+    return;
+  }
   physicalPlayModal.showModal();
   $('physical-play-close').focus();
 }
 function closePhysicalPlay() {
   if (physicalPlayModal.open) physicalPlayModal.close();
+}
+function renderPhysicalPortStatus() {
+  $('physical-port-status').textContent = t(physicalPortStatusKey);
+}
+function setPhysicalPortStatus(key, state = '') {
+  physicalPortStatusKey = key;
+  renderPhysicalPortStatus();
+  const dot = document.querySelector('.physical-status-dot');
+  dot.classList.toggle('is-connected', state === 'connected');
+  dot.classList.toggle('is-error', state === 'error');
+}
+function parsePhysicalStatus(line) {
+  const values = Object.fromEntries([...line.matchAll(/([A-Z]+)\s*=\s*([+-]?(?:\d+\.?\d*|\.\d+))/gi)]
+    .map((match) => [match[1].toUpperCase(), Number(match[2])]));
+  // Firmware variants exist: some print "ST X=.. Y=.. S=.. SY=..", while
+  // others print "SX=.. SY=..". A bare "S=" is not assumed to be X steps/mm
+  // because it may mean speed or another setting; a missing SX is treated as
+  // unknown and the calibrated KX value is sent during start-up.
+  // X/Y/B are the fields the controller truly needs. CX/CY and steps/mm are
+  // optional so older status variants still count as a valid reply.
+  const required = ['X', 'Y', 'B'];
+  return required.every((key) => Number.isFinite(values[key])) ? values : null;
+}
+function physicalAxisLimit(axis) {
+  const firmwareLimit = physicalFirmwareLimits[axis];
+  if (!Number.isFinite(firmwareLimit)) return PHYSICAL_WEB_LIMIT_MM;
+  // Stay just inside the firmware's reported maximum. Some sketches compare
+  // the requested target with ">" and a value printed to two decimals can
+  // otherwise land exactly on, or a hair past, the limit.
+  return Math.max(0, Math.min(PHYSICAL_WEB_LIMIT_MM, firmwareLimit - PHYSICAL_LIMIT_MARGIN_MM));
+}
+function physicalClampTarget(axis, value) {
+  const limit = physicalAxisLimit(axis);
+  return Math.max(-limit, Math.min(limit, value));
+}
+function parsePhysicalLimitError(message) {
+  // The installed firmware replies e.g. "ERR batas X maksimal 10.0" when a
+  // target exceeds its own travel limit. Learn that limit instead of treating
+  // it as a fatal error; the firmware remains the final authority.
+  const patterns = [
+    /batas\s+([XY])\s+maksimal\s+([+-]?\d+(?:[.,]\d+)?)/i,
+    /(?:max(?:imum)?|limit)\s+([XY])\s*[:=]?\s*([+-]?\d+(?:[.,]\d+)?)/i,
+    /([XY])\s+(?:max(?:imum)?|limit)\s*[:=]?\s*([+-]?\d+(?:[.,]\d+)?)/i,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(message || '');
+    if (!match) continue;
+    const limit = Math.abs(Number(match[2].replace(',', '.')));
+    if (Number.isFinite(limit) && limit > 0) {
+      return { axis: match[1].toUpperCase(), limit };
+    }
+  }
+  return null;
+}
+function renderPhysicalLimits() {
+  const element = $('physical-live-limits');
+  if (!element) return;
+  const parts = [];
+  for (const axis of ['X', 'Y']) {
+    const limit = physicalFirmwareLimits[axis];
+    if (Number.isFinite(limit)) parts.push(`${axis} ±${limit.toFixed(1)} mm`);
+  }
+  element.hidden = parts.length === 0;
+  if (parts.length) element.textContent = t('physical.limits', { values: parts.join(' · ') });
+}
+function renderPhysicalPositionWarning() {
+  const state = $('physical-live-state');
+  if (!state) return;
+  if (physicalPositionWarning) {
+    state.textContent = t('physical.position-warning', physicalPositionWarning);
+  } else {
+    const handVisible = physicalGestureState.left.active !== null || physicalGestureState.right.active !== null;
+    state.textContent = t(handVisible ? 'physical.live-ready' : 'physical.live-no-hands');
+  }
+}
+function applyPhysicalGestureMovement(inputs, dt) {
+  if (!physicalSessionActive || !Array.isArray(inputs)) return;
+  const mmPerPixel = 220 / Math.max(1, view.w);
+  for (const [axis, puppetIndex] of [['X', 1], ['Y', 0]]) {
+    const input = inputs[puppetIndex];
+    if (!input?.body || input.hold) continue;
+    if (physicalAxisGesture[axis]) {
+      const maxOffset = physicalAxisLimit(axis) / mmPerPixel;
+      const change = physicalAxisDirection[axis] * PHYSICAL_GESTURE_SPEED_MM_S * dt / mmPerPixel;
+      physicalGestureOffset[axis] = clamp(physicalGestureOffset[axis] + change, -maxOffset, maxOffset);
+    }
+    input.body.x += physicalGestureOffset[axis];
+  }
+}
+function physicalScreenTarget(axis, puppetPosition) {
+  if (physicalScreenOrigin[axis] === null || !Number.isFinite(puppetPosition)) {
+    return physicalMotorOrigin[axis];
+  }
+  const mmPerPixel = 220 / Math.max(1, view.w);
+  return physicalMotorOrigin[axis] +
+    (puppetPosition - physicalScreenOrigin[axis]) * mmPerPixel;
+}
+function resetPhysicalLimits() {
+  physicalFirmwareLimits.X = null;
+  physicalFirmwareLimits.Y = null;
+  renderPhysicalLimits();
+}
+function createPhysicalSerialConnection(port) {
+  const connection = {
+    port,
+    reader: port.readable.getReader(),
+    writer: port.writable.getWriter(),
+    decoder: new TextDecoder(),
+    buffer: '',
+    lines: [],
+    waiters: [],
+    queue: Promise.resolve(),
+    closed: false,
+    readTask: null,
+  };
+  connection.readTask = (async () => {
+    try {
+      while (!connection.closed) {
+        const { value, done } = await connection.reader.read();
+        if (done) break;
+        connection.buffer += connection.decoder.decode(value, { stream: true });
+        let newline = connection.buffer.indexOf('\n');
+        while (newline >= 0) {
+          const line = connection.buffer.slice(0, newline).trim();
+          connection.buffer = connection.buffer.slice(newline + 1);
+          if (line) {
+            const waiterIndex = connection.waiters.findIndex((waiter) => waiter.test(line));
+            if (waiterIndex >= 0) {
+              const [waiter] = connection.waiters.splice(waiterIndex, 1);
+              clearTimeout(waiter.timer);
+              waiter.resolve(line);
+            } else {
+              connection.lines.push(line);
+              if (connection.lines.length > 32) connection.lines.shift();
+            }
+          }
+          newline = connection.buffer.indexOf('\n');
+        }
+      }
+    } catch (error) {
+      for (const waiter of connection.waiters.splice(0)) {
+        clearTimeout(waiter.timer);
+        waiter.reject(error);
+      }
+    } finally {
+      connection.closed = true;
+      try { connection.reader.releaseLock(); } catch {}
+    }
+  })();
+  return connection;
+}
+function waitForPhysicalLine(connection, test, timeoutMs = 1800) {
+  const queuedIndex = connection.lines.findIndex(test);
+  if (queuedIndex >= 0) return Promise.resolve(connection.lines.splice(queuedIndex, 1)[0]);
+  if (connection.closed) return Promise.reject(new Error('Serial port closed'));
+  return new Promise((resolve, reject) => {
+    const waiter = {
+      test,
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        const index = connection.waiters.indexOf(waiter);
+        if (index >= 0) connection.waiters.splice(index, 1);
+        reject(new Error('Nano response timed out'));
+      }, timeoutMs),
+    };
+    connection.waiters.push(waiter);
+  });
+}
+function physicalCommand(
+  command,
+  // Accept any non-empty line as an acknowledgement: some firmware variants
+  // reply "OK", while others repeat a status line such as "ST X=...". ERR is
+  // still detected and thrown below. The '?' query supplies its own test.
+  test = () => true,
+  timeoutMs = 3000,
+) {
+  if (/^G\s/i.test(command)) {
+    const targets = [...command.matchAll(/\b([XY])(-?\d+(?:\.\d+)?)/gi)];
+    if (!targets.length) {
+      return Promise.reject(new Error(`"${command}": no valid axis target`));
+    }
+    for (const [, axis, rawValue] of targets) {
+      const value = Number(rawValue);
+      if (!Number.isFinite(value) || Math.abs(value) > PHYSICAL_WEB_LIMIT_MM) {
+        return Promise.reject(new Error(
+          `"${command}": ${axis} target ${rawValue} mm blocked; browser limit is ±${PHYSICAL_WEB_LIMIT_MM} mm`,
+        ));
+      }
+    }
+  }
+  const connection = physicalSerialConnection;
+  if (!connection || connection.closed) return Promise.reject(new Error('Serial port is not connected'));
+  const operation = connection.queue.then(async () => {
+    try {
+      // Discard replies left over from a timed-out command so they cannot be
+      // mistaken for the next command's acknowledgement.
+      connection.lines.length = 0;
+      const replyPromise = waitForPhysicalLine(connection, test, timeoutMs);
+      await connection.writer.write(new TextEncoder().encode(`${command}\n`));
+      const reply = await replyPromise;
+      if (/^ERR\b/i.test(reply)) throw new Error(reply);
+      return reply;
+    } catch (error) {
+      throw new Error(`"${command}": ${error?.message || 'serial command failed'}`);
+    }
+  });
+  connection.queue = operation.catch(() => {});
+  return operation;
+}
+async function physicalSetupCommand(command) {
+  try {
+    // Setup replies are short; a long wait only delays a clear failure when an
+    // alternate firmware does not implement an optional command.
+    await physicalCommand(command, undefined, 1200);
+  } catch (error) {
+    // Older/alternate Nano sketches may not implement every optional setup
+    // command (F/A/V/T/K/C). A clear ERR should not abort the whole session;
+    // the firmware keeps its current/default setting. Timeouts still abort.
+    if (!/\bERR\b/i.test(error.message)) throw error;
+    console.warn(`Nano rejected setup command "${command}"; continuing with firmware defaults.`, error);
+  }
+}
+function physicalStatus() {
+  const isStatusReply = (line) =>
+    Boolean(parsePhysicalStatus(line)) || /^ERR\b/i.test(line) || /\b[A-Z]{1,3}=/i.test(line);
+  const readOnce = () => physicalCommand('?', isStatusReply, 1800).then((line) => {
+    const status = parsePhysicalStatus(line);
+    if (!status) throw new Error(`Unexpected status reply: ${line}`);
+    return status;
+  });
+
+  return readOnce().catch(async (firstError) => {
+    // A lost, late, or partially garbled status reply is safe to retry:
+    // '?' only reads Nano state and never moves the rail.
+    if (!/Nano response timed out|Unexpected status reply/i.test(firstError.message)) throw firstError;
+    await delay(120);
+    try {
+      return await readOnce();
+    } catch (retryError) {
+      const pending = physicalSerialConnection?.lines.slice(-3).join(' | ');
+      if (pending) retryError.message += `; received but unrecognized: ${pending}`;
+      throw retryError;
+    }
+  });
+}
+function syncPhysicalStartButton() {
+  $('physical-start').disabled = !physicalProtocolReady ||
+    physicalSessionActive;
+}
+function syncPhysicalPortButtons() {
+  $('physical-connect-port').disabled = Boolean(physicalSerialPort);
+  $('physical-disconnect-port').disabled = !physicalSerialPort;
+  syncPhysicalStartButton();
+}
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+async function connectPhysicalPort() {
+  if (!window.isSecureContext || !('serial' in navigator)) {
+    setPhysicalPortStatus('physical.status-unsupported', 'error');
+    return;
+  }
+
+  const connectButton = $('physical-connect-port');
+  connectButton.disabled = true;
+  setPhysicalPortStatus('physical.status-connecting');
+  let selectedPort;
+  try {
+    // The browser's native chooser keeps port access user-authorized.
+    selectedPort = await navigator.serial.requestPort();
+    await selectedPort.open({ baudRate: 115200 });
+    physicalSerialPort = selectedPort;
+    physicalSerialConnection = createPhysicalSerialConnection(selectedPort);
+    physicalDisconnectListener = (event) => {
+      if (event.target !== selectedPort && event.port !== selectedPort) return;
+      physicalSerialPort = null;
+      physicalSerialConnection = null;
+      physicalProtocolReady = false;
+      physicalDisconnectListener = null;
+      stopPhysicalSession(false);
+      syncPhysicalPortButtons();
+      setPhysicalPortStatus('physical.status-disconnected');
+    };
+    navigator.serial.addEventListener('disconnect', physicalDisconnectListener);
+    // Many Nano boards reset when the browser opens their serial port.
+    await delay(2000);
+    physicalSerialConnection.lines.length = 0;
+    physicalSerialConnection.buffer = '';
+    const status = await physicalStatus();
+    physicalLastStatus = status;
+    physicalProtocolReady = true;
+    syncPhysicalPortButtons();
+    setPhysicalPortStatus('physical.status-protocol', 'connected');
+  } catch (error) {
+    physicalProtocolReady = false;
+    syncPhysicalPortButtons();
+    if (!physicalSerialPort && (error?.name === 'AbortError' || error?.name === 'NotFoundError')) {
+      setPhysicalPortStatus('physical.status-idle');
+    } else {
+      setPhysicalPortStatus(
+        physicalSerialPort ? 'physical.status-protocol-error' : 'physical.status-error',
+        'error',
+      );
+    }
+    if (physicalSerialPort) await disconnectPhysicalPort(false);
+  } finally {
+    connectButton.disabled = Boolean(physicalSerialPort);
+  }
+}
+async function disconnectPhysicalPort(showStatus = true) {
+  if (!physicalSerialPort) return;
+  if (physicalSessionActive) await stopPhysicalSession(false);
+  const port = physicalSerialPort;
+  const connection = physicalSerialConnection;
+  physicalSerialPort = null;
+  physicalSerialConnection = null;
+  physicalProtocolReady = false;
+  if (physicalDisconnectListener) {
+    navigator.serial.removeEventListener('disconnect', physicalDisconnectListener);
+    physicalDisconnectListener = null;
+  }
+  syncPhysicalPortButtons();
+  try {
+    if (connection) {
+      connection.closed = true;
+      await connection.reader.cancel();
+      await connection.readTask;
+      try { connection.writer.releaseLock(); } catch {}
+    }
+    await port.close();
+    if (showStatus) setPhysicalPortStatus('physical.status-disconnected');
+  } catch {
+    if (showStatus) setPhysicalPortStatus('physical.status-error', 'error');
+  }
+}
+function physicalGestureName(landmarks, aspect = 1) {
+  if (!landmarks || landmarks.length < 21) return null;
+  const wrist = landmarks[0];
+  const fingers = [[8, 6], [12, 10], [16, 14], [20, 18]].map(([tip, joint]) => {
+    const tipDistance = Math.hypot((landmarks[tip].x - wrist.x) * aspect, landmarks[tip].y - wrist.y);
+    const jointDistance = Math.hypot((landmarks[joint].x - wrist.x) * aspect, landmarks[joint].y - wrist.y);
+    return tipDistance > jointDistance * 1.05;
+  });
+  const count = fingers.filter(Boolean).length;
+  if (count === 0) return 'fist';
+  if (count === 4) return 'palm';
+  if (count === 1 && fingers[0]) return 'one';
+  if (count === 2 && fingers[0] && fingers[1]) return 'two';
+  return 'other';
+}
+function physicalGestureLabel(name) {
+  const keys = {
+    fist: 'physical.gesture-fist',
+    palm: 'physical.gesture-palm',
+    one: 'physical.gesture-one',
+    two: 'physical.gesture-two',
+    other: 'physical.gesture-other',
+  };
+  return t(name ? keys[name] : 'physical.gesture-missing');
+}
+function updatePhysicalGestureStates() {
+  const now = performance.now();
+  const timestamp = tracker.lastTs;
+  const isNewFrame = timestamp !== updatePhysicalGestureStates.lastFrame;
+  if (isNewFrame) updatePhysicalGestureStates.lastFrame = timestamp;
+
+  controller.slots.forEach((slot, slotIndex) => {
+    const role = slot.role === 0 || slot.role === 1
+      ? (slot.role === 0 ? 'left' : 'right')
+      : slot.rawPalm
+        ? (slot.rawPalm[0] < tracker.aspect / 2 ? 'left' : 'right')
+        : physicalSlotRoles[slotIndex] ?? 'right';
+    physicalSlotRoles[slotIndex] = role;
+    const state = physicalGestureState[role];
+    const visible = slot.active && slot.landmarks && now - slot.lastSeen <= 400;
+    const detected = visible ? physicalGestureName(slot.landmarks, tracker.aspect) : null;
+    if (isNewFrame) {
+      if (detected === state.candidate) state.count += 1;
+      else {
+        state.candidate = detected;
+        state.count = 1;
+      }
+      if (state.count >= 3 && state.active !== detected) {
+        state.active = detected;
+        const axis = role === 'right' ? 'X' : 'Y';
+        if (detected === 'one' || detected === 'two') {
+          physicalAxisGesture[axis] = detected;
+          physicalAxisDirection[axis] = detected === 'one' ? 1 : -1;
+        } else {
+          physicalAxisGesture[axis] = null;
+        }
+        if (detected === 'fist' || detected === 'palm') {
+          state.pose = detected;
+          const angle = detected === 'fist' ? 25 : 0;
+          const firstServo = role === 'right' ? 0 : 2;
+          physicalServoTargets[firstServo] = angle;
+          physicalServoTargets[firstServo + 1] = angle;
+        } else if (state.pose) {
+          state.pose = null;
+          const firstServo = role === 'right' ? 0 : 2;
+          physicalServoTargets[firstServo] = 0;
+          physicalServoTargets[firstServo + 1] = 0;
+        }
+      }
+    }
+    if (!visible && now - state.lastSeen > 400) {
+      state.candidate = null;
+      state.count = 0;
+      if (state.active !== null) {
+        state.active = null;
+        state.pose = null;
+        const axis = role === 'right' ? 'X' : 'Y';
+        physicalAxisGesture[axis] = null;
+        const firstServo = role === 'right' ? 0 : 2;
+        physicalServoTargets[firstServo] = 0;
+        physicalServoTargets[firstServo + 1] = 0;
+      }
+    } else if (visible) {
+      state.lastSeen = now;
+    }
+  });
+
+  $('physical-left-gesture').textContent = physicalGestureLabel(physicalGestureState.left.active);
+  $('physical-right-gesture').textContent = physicalGestureLabel(physicalGestureState.right.active);
+  renderPhysicalPositionWarning();
+}
+function renderPhysicalPositions() {
+  $('physical-position-x').textContent = `X ${physicalLastStatus.X.toFixed(1)} mm`;
+  $('physical-position-y').textContent = `Y ${physicalLastStatus.Y.toFixed(1)} mm`;
+}
+async function sendPhysicalTargets(targets) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const entries = Object.entries(targets).filter(([axis, value]) =>
+      Number.isFinite(value) && Math.abs(value - physicalLastStatus[axis]) > 0.05);
+    if (!entries.length) return;
+    const command = `G ${entries.map(([axis, value]) => `${axis}${value.toFixed(2)}`).join(' ')}`;
+    try {
+      await physicalCommand(command);
+      return;
+    } catch (error) {
+      // A rail can still be finishing its previous short jog when the next
+      // target arrives. Treat this firmware response as a skipped jog, not
+      // as a failed serial connection; the next status poll will retry.
+      if (/motion already in progress/i.test(error.message)) return;
+      const limit = parsePhysicalLimitError(error.message);
+      if (!limit) throw error;
+      physicalFirmwareLimits[limit.axis] = limit.limit;
+      renderPhysicalLimits();
+      // The firmware's travel limit is narrower than the browser limit. Clamp
+      // every target to the learned limit and retry instead of ending the show.
+      for (const axis of Object.keys(targets)) {
+        targets[axis] = physicalClampTarget(axis, targets[axis]);
+      }
+    }
+  }
+  console.warn('Physical move skipped after repeated firmware limit replies.');
+}
+async function physicalHardwareTick() {
+  if (!physicalSessionActive || physicalStatusBusy || !physicalSerialConnection) return;
+  physicalStatusBusy = true;
+  try {
+    physicalLastStatus = await physicalStatus();
+    physicalStatusFailures = 0;
+    if (!physicalSessionActive) return;
+    renderPhysicalPositions();
+    const outOfRangeAxis = ['X', 'Y'].find((axis) =>
+      Math.abs(physicalLastStatus[axis]) > physicalAxisLimit(axis) + 0.5);
+    if (outOfRangeAxis) {
+      // Keep the physical-play panel open and hold all movement. A bad status
+      // value (including a steps/mm-vs-mm firmware mismatch) is a warning,
+      // not a reason to navigate away or issue another target.
+      physicalPositionWarning = {
+        axis: outOfRangeAxis,
+        position: physicalLastStatus[outOfRangeAxis].toFixed(2),
+      };
+      renderPhysicalPositionWarning();
+      if (!physicalPositionHalted) {
+        physicalPositionHalted = true;
+        physicalCommand('!').catch((error) => {
+          console.warn('Could not send Nano stop command after invalid position status:', error);
+        });
+      }
+      return;
+    }
+    if (physicalPositionWarning) {
+      physicalPositionWarning = null;
+      physicalPositionHalted = false;
+      renderPhysicalPositionWarning();
+    }
+
+    // A puppet must not move the rail unless at least one real hand is being
+    // tracked. The rig holds the last pose when hands disappear; never turn
+    // that stale pose into a new rail command.
+    const handsTracked = controller.status.hands > 0;
+    if (!handsTracked) physicalServoTargets.fill(0);
+
+    for (let index = 0; index < physicalServoTargets.length; index += 1) {
+      if (!physicalSessionActive) return;
+      if (physicalServoTargets[index] === physicalServoSent[index]) continue;
+      await physicalCommand(`S${index + 1} ${physicalServoTargets[index]}`);
+      physicalServoSent[index] = physicalServoTargets[index];
+    }
+
+    if (!physicalSessionActive || physicalLastStatus.B !== 0 || !handsTracked) return;
+    const targets = {};
+    for (const [axis, puppetIndex] of [['X', 1], ['Y', 0]]) {
+      const puppet = puppets[puppetIndex];
+      if (!puppet || physicalScreenOrigin[axis] === null) continue;
+      const desired = physicalScreenTarget(axis, puppet.pos.x);
+      const boundedTarget = physicalClampTarget(axis, desired);
+      const difference = boundedTarget - physicalLastStatus[axis];
+      if (Math.abs(difference) > 0.2) {
+        const step = Math.max(
+          -PHYSICAL_SYNC_MAX_STEP_MM,
+          Math.min(PHYSICAL_SYNC_MAX_STEP_MM, difference),
+        );
+        targets[axis] = physicalClampTarget(axis, physicalLastStatus[axis] + step);
+      }
+    }
+    if (physicalSessionActive && Object.keys(targets).length) {
+      await sendPhysicalTargets(targets);
+    }
+  } catch (error) {
+    physicalStatusFailures += 1;
+    const transientStatusError = /Nano response timed out|Unexpected status reply/i.test(error?.message || '');
+    // One bad status line should not end the performance. Keep the session
+    // alive and try again on the next tick; no movement command is sent while
+    // the position is unknown. Real safety/limit errors still stop at once.
+    if (transientStatusError && physicalStatusFailures < 2 && !physicalSerialConnection?.closed) {
+      console.warn('Transient physical status failure; retrying:', error);
+      return;
+    }
+    console.error('Physical controller stopped:', error);
+    $('physical-live-state').textContent = t('physical.live-error');
+    physicalProtocolReady = false;
+    setPhysicalPortStatus('physical.status-runtime-error', 'error');
+    $('physical-port-status').textContent += ` (${error?.message || 'unknown serial error'})`;
+    syncPhysicalPortButtons();
+    await stopPhysicalSession(true, false);
+  } finally {
+    physicalStatusBusy = false;
+  }
+}
+async function startPhysicalSession() {
+  if (!physicalProtocolReady || !physicalSerialConnection) return;
+  const xInput = $('physical-steps-x');
+  const yInput = $('physical-steps-y');
+  if (!xInput.checkValidity()) { xInput.reportValidity(); xInput.focus(); return; }
+  if (!yInput.checkValidity()) { yInput.reportValidity(); yInput.focus(); return; }
+  if (!$('physical-center-confirm').checked) {
+    $('physical-center-confirm').focus();
+    return;
+  }
+
+  const startButton = $('physical-start');
+  startButton.disabled = true;
+  setPhysicalPortStatus('physical.status-starting');
+  physicalReturnToStart = !intro.classList.contains('gone');
+  physicalPreviousSource = controller.source;
+  physicalPreviousCharacterMode = controller.settings.characters;
+  physicalPreviousFingerMode = controller.settings.fingers;
+
+  try {
+    // Open the camera before sending configuration or servo commands.
+    if (!(await startCamera(true))) throw new Error('camera');
+    controller.settings.characters = 'two';
+    // Physical play uses index + middle finger as its arm rods. Keep the
+    // user's configured pair untouched for every other mode and restore it
+    // when this physical session ends.
+    controller.settings.fingers = 'index-middle';
+    applyFacing();
+
+    resetPhysicalLimits();
+    const status = await physicalStatus();
+    if (status.B !== 0 || Math.abs(status.X) > 0.5 || Math.abs(status.Y) > 0.5) {
+      throw new Error('center');
+    }
+    const stepsX = Number(xInput.value);
+    const stepsY = Number(yInput.value);
+    for (const [axis, steps] of [['X', stepsX], ['Y', stepsY]]) {
+      const currentSteps = status[`S${axis}`];
+      // Missing/zero calibration (common in "S=" firmware variants) must not
+      // be treated as "already equal": send the calibrated value explicitly.
+      if (!Number.isFinite(currentSteps) || Math.abs(currentSteps - steps) > 1e-3) {
+        await physicalSetupCommand(`K${axis} ${steps}`);
+      }
+      if (!status[`C${axis}`]) await physicalSetupCommand(`C${axis}`);
+    }
+    for (const command of ['F20', 'A50', 'V10', 'T1', 'S1 0', 'S2 0', 'S3 0', 'S4 0']) {
+      await physicalSetupCommand(command);
+    }
+    // Confirm the link is still healthy and the carriage did not move while
+    // optional settings were applied before enabling live movement.
+    const readyStatus = await physicalStatus();
+    if (readyStatus.B !== 0 || Math.abs(readyStatus.X) > 0.5 || Math.abs(readyStatus.Y) > 0.5) {
+      throw new Error('center');
+    }
+    physicalServoTargets.fill(0);
+    physicalServoSent.fill(0);
+    physicalGestureState.left = { candidate: null, count: 0, active: null, lastSeen: 0, pose: null };
+    physicalGestureState.right = { candidate: null, count: 0, active: null, lastSeen: 0, pose: null };
+    physicalSlotRoles.fill(null);
+    physicalAxisGesture.X = null;
+    physicalAxisGesture.Y = null;
+    physicalAxisDirection.X = 1;
+    physicalAxisDirection.Y = 1;
+    physicalGestureOffset.X = 0;
+    physicalGestureOffset.Y = 0;
+    physicalLastStatus = readyStatus;
+    physicalStatusFailures = 0;
+    physicalPositionWarning = null;
+    physicalPositionHalted = false;
+    physicalScreenOrigin = { X: puppets[1].pos.x, Y: puppets[0].pos.x };
+    physicalMotorOrigin = { X: readyStatus.X, Y: readyStatus.Y };
+    physicalSessionActive = true;
+    physicalLivePanel.hidden = false;
+    $('physical-live-details').open = false;
+    physicalPlayModal.close();
+    showPreview = true;
+    syncPreview();
+    renderPhysicalPositions();
+    $('physical-live-state').textContent = t('physical.live-ready');
+    physicalSessionTimer = setInterval(physicalHardwareTick, 100);
+    physicalLivePanel.focus();
+  } catch (error) {
+    console.error('Could not start physical play:', error);
+    if (error.message === 'camera') setPhysicalPortStatus('physical.status-camera-error', 'error');
+    else if (error.message === 'center') setPhysicalPortStatus('physical.status-center-error', 'error');
+    else {
+      setPhysicalPortStatus('physical.status-start-error', 'error');
+      $('physical-port-status').textContent += ` (${error?.message || 'unknown serial error'})`;
+    }
+    controller.settings.characters = physicalPreviousCharacterMode;
+    controller.settings.fingers = physicalPreviousFingerMode;
+    applyFacing();
+    controller.source = physicalPreviousSource;
+    if (physicalPreviousSource !== 'camera' && tracker.ready) tracker.stop();
+    if (physicalReturnToStart) intro.classList.remove('gone');
+    physicalReturnToStart = false;
+    syncPreview();
+    syncPhysicalStartButton();
+  }
+}
+async function stopPhysicalSession(showSetup = true, sendFinalServos = true) {
+  if (physicalSessionTimer) clearInterval(physicalSessionTimer);
+  physicalSessionTimer = null;
+  const wasActive = physicalSessionActive;
+  physicalSessionActive = false;
+  physicalStatusFailures = 0;
+  physicalPositionWarning = null;
+  physicalPositionHalted = false;
+  physicalLivePanel.hidden = true;
+  resetPhysicalLimits();
+  if (!wasActive) {
+    syncPhysicalStartButton();
+    return;
+  }
+
+  if (physicalSerialConnection && !physicalSerialConnection.closed) {
+    try {
+      if (sendFinalServos) {
+        await physicalCommand('!');
+        for (let index = 1; index <= 4; index += 1) await physicalCommand(`S${index} 0`);
+      } else {
+        await physicalSerialConnection.writer.write(new TextEncoder().encode('!\n'));
+      }
+    } catch (error) {
+      console.warn('Could not send final stop command:', error);
+    }
+  }
+  physicalServoTargets.fill(0);
+  physicalServoSent.fill(0);
+  controller.source = physicalPreviousSource;
+  controller.settings.characters = physicalPreviousCharacterMode;
+  controller.settings.fingers = physicalPreviousFingerMode;
+  applyFacing();
+  if (physicalPreviousSource !== 'camera' && tracker.ready) tracker.stop();
+  if (physicalReturnToStart) intro.classList.remove('gone');
+  physicalReturnToStart = false;
+  syncPreview();
+  syncPhysicalStartButton();
+  if (showSetup && !physicalPlayModal.open) {
+    physicalPlayModal.showModal();
+    $('physical-start').focus();
+  }
 }
 const practiceStepKeys = {
   camera: ['practice.camera.move', 'practice.camera.arms', 'practice.camera.dance'],
@@ -1203,6 +1927,16 @@ $('open-stories').addEventListener('click', (event) => openStories(event.current
 $('open-character-gallery').addEventListener('click', (event) => openCharacterGallery(event.currentTarget));
 $('open-gesture-practice').addEventListener('click', (event) => openGesturePractice(event.currentTarget));
 $('open-physical-play').addEventListener('click', openPhysicalPlay);
+$('physical-connect-port').addEventListener('click', connectPhysicalPort);
+$('physical-disconnect-port').addEventListener('click', disconnectPhysicalPort);
+$('physical-start-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  startPhysicalSession();
+});
+$('physical-stop').addEventListener('click', () => stopPhysicalSession(true));
+$('physical-center-confirm').addEventListener('change', syncPhysicalStartButton);
+$('physical-steps-x').addEventListener('input', syncPhysicalStartButton);
+$('physical-steps-y').addEventListener('input', syncPhysicalStartButton);
 $('start-quiz').addEventListener('click', (event) => openQuiz(event.currentTarget));
 $('start-stories').addEventListener('click', (event) => openStories(event.currentTarget));
 $('start-character-gallery').addEventListener('click', () => openCharacterGallery());
@@ -1212,6 +1946,7 @@ $('story-close').addEventListener('click', closeStoryPicker);
 $('character-gallery-close').addEventListener('click', closeCharacterGallery);
 $('physical-play-close').addEventListener('click', closePhysicalPlay);
 $('physical-play-dismiss').addEventListener('click', closePhysicalPlay);
+syncPhysicalPortButtons();
 $('practice-close').addEventListener('click', closePracticePicker);
 if (!('closedBy' in HTMLDialogElement.prototype)) {
   const isBackdropPoint = (event, dialog) => {
@@ -1346,6 +2081,7 @@ languageToggle.addEventListener('click', () => {
 languageMenu.querySelectorAll('[data-language]').forEach((option) => {
   option.addEventListener('click', () => {
     setLanguage(option.dataset.language);
+    renderPhysicalPortStatus();
     languageMenu.hidden = true;
     languageToggle.setAttribute('aria-expanded', 'false');
     languageToggle.focus();
@@ -1612,6 +2348,7 @@ document.addEventListener('app-language-change', () => {
   syncSoundUi();
   syncStartHelpLabel();
   syncStartMotionLabel();
+  renderPhysicalLimits();
   syncStageTools();
   updateHud();
   if (!quizModal.hidden) {
@@ -2143,7 +2880,12 @@ function drawCamera(ctx, W, H) {
       ctx.lineTo(...P[b]);
     }
     ctx.stroke();
-    const pair = { 'thumb-index': [4, 8], 'thumb-pinky': [4, 20], 'index-pinky': [8, 20] }[controller.settings.fingers];
+    const pair = {
+      'thumb-index': [4, 8],
+      'index-middle': [8, 12],
+      'thumb-pinky': [4, 20],
+      'index-pinky': [8, 20],
+    }[controller.settings.fingers];
     ctx.fillStyle = '#ff6b4a';
     for (const t of pair) {
       ctx.beginPath();
@@ -2252,6 +2994,10 @@ function tick(nowMs) {
   const inputs = storyState
     ? advanceStory(dt, nowSeconds)
     : demoPaused ? [] : controller.update(nowSeconds, view);
+  if (physicalSessionActive) {
+    updatePhysicalGestureStates();
+    applyPhysicalGestureMovement(inputs, dt);
+  }
   const active = puppets.slice(0, storyState ? 2 : controller.puppetCount);
   // in "face each other" mode each character keeps its eyes on the other
   if (active.length === 2) {

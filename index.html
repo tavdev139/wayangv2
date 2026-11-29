@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=20261129-physical-setup-ui" />
   </head>
   <body>
     <canvas id="stage" aria-label="Panggung wayang kulit" data-i18n-aria-label="stage.label"></canvas>
@@ -460,24 +460,66 @@
         </div>
         <button id="physical-play-close" class="quiz-close" type="button" aria-label="Tutup tampilan wayang fisik" data-i18n-aria-label="physical.close">×</button>
       </header>
-      <p id="physical-play-description" class="physical-play-description" data-i18n="physical.description">Mode ini disiapkan untuk memainkan panggung dengan perangkat wayang fisik.</p>
+      <p id="physical-play-description" class="physical-play-description" data-i18n="physical.description">Hubungkan Nano melalui USB, lalu pilih port serialnya. Halaman ini tidak mengunggah program ke board.</p>
       <section class="physical-device-card" aria-labelledby="physical-device-title">
         <div class="physical-device-art" aria-hidden="true">
           <svg viewBox="0 0 64 80"><path d="M32 5v14m-13 0h26M19 19v30l13 24 13-24V19M9 27l10 8m26-8 10 8M19 49l-10 9m36-9 10 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="31" r="5" fill="currentColor"/><path d="M24 40h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </div>
         <div class="physical-device-copy">
           <h3 id="physical-device-title" data-i18n="physical.device-title">Perangkat kendali fisik</h3>
-          <p data-i18n="physical.device-description">Area ini akan menampilkan status dan petunjuk sambungan setelah kode perangkat ditambahkan.</p>
+          <p data-i18n="physical.device-description">Pilih Nano yang sudah diprogram dan cocok dengan wayang_stepper.py. Tutup Python atau Serial Monitor lain yang memakai port.</p>
+          <div class="physical-serial-controls">
+            <button id="physical-connect-port" class="btn primary" type="button" data-i18n="physical.select-port">Pilih port Arduino</button>
+            <button id="physical-disconnect-port" class="btn" type="button" disabled data-i18n="physical.disconnect">Putuskan</button>
+          </div>
         </div>
       </section>
-      <p class="physical-device-status" role="status">
+      <p class="physical-device-status" role="status" aria-live="polite">
         <span class="physical-status-dot" aria-hidden="true"></span>
-        <span data-i18n="physical.status">Integrasi perangkat belum tersedia</span>
+        <span id="physical-port-status" data-i18n="physical.status-idle">Belum terhubung. Klik “Pilih port Arduino”.</span>
       </p>
+      <form id="physical-start-form" action="#" method="get" aria-labelledby="physical-calibration-title">
+      <fieldset class="physical-calibration">
+        <legend id="physical-calibration-title" data-i18n="physical.calibration-title">Kalibrasi rel</legend>
+        <p class="physical-calibration-help" data-i18n="physical.calibration-help">Masukkan nilai steps/mm yang sudah dikalibrasi di wayang_stepper.py. Pastikan kedua kereta di tengah sebelum mulai, dan mintalah orang dewasa mendampingi.</p>
+        <div class="physical-calibration-fields">
+          <label for="physical-steps-x"><span data-i18n="physical.steps-x">Rel X · wayang kanan</span>
+            <input id="physical-steps-x" name="steps-x" type="number" min="0.01" max="10000" step="any" value="50" required />
+          </label>
+          <label for="physical-steps-y"><span data-i18n="physical.steps-y">Rel Y · wayang kiri</span>
+            <input id="physical-steps-y" name="steps-y" type="number" min="0.01" max="10000" step="any" value="50" required />
+          </label>
+        </div>
+        <label class="physical-center-confirm">
+          <input id="physical-center-confirm" name="center-confirm" type="checkbox" required />
+          <span data-i18n="physical.center-confirm">Kedua kereta sudah di tengah dan kalibrasi langkah sudah benar.</span>
+        </label>
+      </fieldset>
       <div class="physical-dialog-actions">
-        <button id="physical-play-dismiss" class="btn primary" type="button" data-i18n="physical.dismiss">Kembali ke menu</button>
+        <button id="physical-start" class="btn primary" type="submit" disabled data-i18n="physical.start">Mulai bermain</button>
+        <button id="physical-play-dismiss" class="btn" type="button" data-i18n="physical.dismiss">Kembali ke menu</button>
       </div>
+      </form>
     </dialog>
+
+    <aside id="physical-live-panel" class="physical-live-panel" aria-label="Kontrol permainan wayang fisik" data-i18n-aria-label="physical.live-label" tabindex="-1" hidden>
+      <div class="physical-live-heading">
+        <div>
+          <h2 data-i18n="physical.live-title">Wayang fisik</h2>
+          <p id="physical-live-state" class="physical-live-state" role="status" aria-live="polite" data-i18n="physical.live-ready">Kamera aktif · tunjukkan gestur</p>
+        </div>
+        <button id="physical-stop" class="btn physical-stop" type="button" aria-label="Hentikan permainan" data-i18n="physical.stop-short" data-i18n-aria-label="physical.stop">Stop</button>
+      </div>
+      <p id="physical-live-limits" class="physical-live-limits" role="status" aria-live="polite" hidden></p>
+      <details id="physical-live-details" class="physical-live-details">
+        <summary data-i18n="physical.details">Gestur dan posisi</summary>
+        <div class="physical-live-readings">
+          <p><span data-i18n="physical.left-hand">Tangan kiri · Rel Y</span><strong id="physical-left-gesture">—</strong><small id="physical-position-y">Y 0 mm</small></p>
+          <p><span data-i18n="physical.right-hand">Tangan kanan · Rel X</span><strong id="physical-right-gesture">—</strong><small id="physical-position-x">X 0 mm</small></p>
+        </div>
+        <p class="physical-live-hint" data-i18n="physical.gesture-help">Wayang layar dan fisik bergerak bersama. 1 jari: maju · 2 jari: mundur · kepal: angkat lengan · telapak terbuka: turunkan lengan.</p>
+      </details>
+    </aside>
 
     <aside id="practice-coach" class="panel practice-coach" aria-labelledby="practice-coach-title" hidden>
       <div class="practice-coach-top">
@@ -520,6 +562,6 @@
       </div>
     </section>
 
-    <script type="module" src="main.js"></script>
+    <script type="module" src="main.js?v=20261129-physical-sync"></script>
   </body>
 </html>
