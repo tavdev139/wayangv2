@@ -150,13 +150,13 @@ export class Puppet {
   }
 
   // Begin on the next beat of the gamelan, with a short anticipation (sinking into the sembah) before it.
-  startDance(rhythm) {
+  startDance(rhythm, keepOnHold = false) {
     const period = rhythm?.period ?? DEFAULT_BEAT;
     const k = period < 0.5 ? 2 : 1; // in fast irama dance on every other beat
     const pos = (rhythm?.pos ?? 0) / k;
     let lead = Math.ceil(pos) - pos;
     if (lead < 0.45) lead += 1;
-    this.dance = { b: -lead, start: -lead, k, turned: new Set() };
+    this.dance = { b: -lead, start: -lead, k, turned: new Set(), keepOnHold };
     this.danceStarted = true;
     for (const s of Object.values(this.dSpring)) s.snap(0);
   }
@@ -179,13 +179,13 @@ export class Puppet {
   // rhythm: { db: music beats elapsed this step, pos: music beat position, period: seconds per beat }
   update(dt, input, view, rhythm) {
     // --- signature dance (kiprah): the hand still carries the gapit, the choreography layers on top
-    if (input.hold) {
+    if (input.hold && !this.dance?.keepOnHold) {
       this.dance = null;
       for (const spring of Object.values(this.dSpring)) spring.snap(0);
       this.danceOffset = [0, 0];
       this.danceTilt = 0;
     } else if (input.danceTrigger && !this.dance) {
-      this.startDance(rhythm);
+      this.startDance(rhythm, input.danceKeepOnHold === true);
     }
     let D = null, w = 0;
     if (this.dance) {

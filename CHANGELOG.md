@@ -16,6 +16,9 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
 - Panel status langsung untuk gestur tangan dan posisi rel X/Y.
 - Kontrol fisik berbasis kamera: posisi wayang virtual di layar menjadi acuan
   target rel; kepal dan telapak mengatur pose servo.
+- Gerak manual fisik hanya diterapkan pada wayang yang memiliki tangan pelacak
+  aktif. Deteksi servo membedakan kepalan dari ibu jari terbuka dan memakai
+  konfirmasi gestur lebih stabil untuk mencegah servo bolak-balik.
 - Batas target gerak browser ±110 mm dari titik awal, dengan target gerak kecil
   bertahap dan pembaruan status Nano.
 - Pemeriksaan keselamatan kedua menolak setiap perintah `G` di luar ±110 mm dan

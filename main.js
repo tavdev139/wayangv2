@@ -1,5 +1,5 @@
 import { Renderer, STAGE_W, STAGE_H } from './renderer.js';
-import { Puppet } from './rig.js?v=20261129-web-music-angklung-initfix';
+import { Puppet } from './rig.js?v=20261201-webcam-keyboard-dance';
 import { CHARACTERS, CHARACTER_LIST, CHARACTER_LORE, DEFAULT_CHARACTER, DEFAULT_PAIR, characterTextures } from './characters.js';
 import { HandTracker } from './tracking.js?v=20261129-web-music-angklung-initfix';
 import { Controller } from './controller.js?v=20261129-web-music-angklung-initfix';
@@ -423,6 +423,7 @@ const physicalAxisGesture = { X: null, Y: null };
 const physicalAxisDirection = { X: 1, Y: 1 };
 const physicalServoTargets = [0, 0, 0, 0];
 const physicalServoSent = [0, 0, 0, 0];
+const keyboardDanceQueue = [false, false];
 const PHYSICAL_WEB_LIMIT_MM = 110;
 const PHYSICAL_LIMIT_MARGIN_MM = 0.1;
 const physicalFirmwareLimits = { X: null, Y: null };
@@ -2038,9 +2039,18 @@ function physicalGestureName(landmarks, aspect = 1) {
     const jointDistance = Math.hypot((landmarks[joint].x - wrist.x) * aspect, landmarks[joint].y - wrist.y);
     return tipDistance > jointDistance * 1.05;
   });
+  const thumbTipToIndex = Math.hypot(
+    (landmarks[4].x - landmarks[5].x) * aspect,
+    landmarks[4].y - landmarks[5].y,
+  );
+  const thumbBaseToIndex = Math.hypot(
+    (landmarks[2].x - landmarks[5].x) * aspect,
+    landmarks[2].y - landmarks[5].y,
+  );
+  const thumbExtended = thumbTipToIndex > thumbBaseToIndex * 1.15;
   const count = fingers.filter(Boolean).length;
-  if (count === 0) return 'fist';
-  if (count === 4) return 'palm';
+  if (count === 0 && !thumbExtended) return 'fist';
+  if (count === 4 && thumbExtended) return 'palm';
   if (count === 1 && fingers[0]) return 'one';
   if (count === 2 && fingers[0] && fingers[1]) return 'two';
   return 'other';
@@ -2077,7 +2087,10 @@ function updatePhysicalGestureStates() {
         state.candidate = detected;
         state.count = 1;
       }
-      if (state.count >= 3 && state.active !== detected) {
+      // Require a steadier hold for servo poses so landmark jitter cannot
+      // repeatedly toggle the arm targets around an open/closed hand.
+      const requiredFrames = detected === 'fist' || detected === 'palm' ? 6 : 3;
+      if (state.count >= requiredFrames && state.active !== detected) {
         state.active = detected;
         const axis = role === 'right' ? 'X' : 'Y';
         if (detected === 'one' || detected === 'two') {
@@ -2200,7 +2213,15 @@ async function physicalHardwareTick() {
 
     if (!physicalSessionActive || physicalLastStatus.B !== 0 || !movementEnabled) return;
     const targets = {};
+    const activeRoles = physicalAutoPlayActive
+      ? null
+      : new Set(
+        controller.activeSlots(performance.now())
+          .map(({ s }) => s.role)
+          .filter((role) => role === 0 || role === 1),
+      );
     for (const [axis, puppetIndex] of [['X', 1], ['Y', 0]]) {
+      if (activeRoles && !activeRoles.has(puppetIndex)) continue;
       const puppet = puppets[puppetIndex];
       if (!puppet || physicalScreenOrigin[axis] === null) continue;
       const desired = physicalScreenTarget(axis, puppet.pos.x);
@@ -3085,13 +3106,36 @@ addEventListener('keydown', (e) => {
     physicalPlayModal.open ||
     storyState
   ) return;
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  if (
+    e.target instanceof HTMLInputElement ||
+    e.target instanceof HTMLSelectElement ||
+    e.target instanceof HTMLTextAreaElement ||
+    e.target?.isContentEditable ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.repeat
+  ) return;
   const k = e.key.toLowerCase();
   if (k === 'f') turnPuppet(0);
   else if (k === 'g') turnPuppet(1);
   else if (k === 'h') document.body.classList.toggle('ui-hidden');
   else if (k === 'm') toggleMusic();
-  else if (k === 'd') controller.requestDance();
+  else if (k === 'd') {
+    if (controller.source === 'camera') {
+      const activeRoles = new Set(
+        controller.activeSlots(performance.now())
+          .map(({ s }) => s.role)
+          .filter((role) => role === 0 || role === 1),
+      );
+      const targets = activeRoles.size
+        ? activeRoles
+        : new Set(Array.from({ length: controller.puppetCount }, (_, index) => index));
+      for (const index of targets) keyboardDanceQueue[index] = true;
+    } else {
+      controller.requestDance();
+    }
+  }
   else if (k === 'c') controller.recalibrate();
   else if (k === 'p') toggleCameraWindow();
   else if (k === 'v') {
@@ -3595,12 +3639,40 @@ function tick(nowMs) {
     !intro.classList.contains('gone') &&
     controller.source === 'demo' &&
     controller.demoPaused;
-  const inputs = storyState
+  let inputs = storyState
     ? advanceStory(dt, nowSeconds)
     : demoPaused ? [] : controller.update(nowSeconds, view);
   if (physicalSessionActive) {
-    if (!physicalAutoPlayActive) updatePhysicalGestureStates();
+    if (!physicalAutoPlayActive) {
+      updatePhysicalGestureStates();
+      if (!storyState) {
+        // In manual physical play, only let the puppet with a currently
+        // assigned, tracked hand receive movement input. The other puppet
+        // stays held even if its tracking slot has stale role data.
+        const activeRoles = new Set(
+          controller.activeSlots(performance.now())
+            .map(({ s }) => s.role)
+            .filter((role) => role === 0 || role === 1),
+        );
+        inputs = inputs.map((input, index) =>
+          activeRoles.has(index) ? input : { active: false, hold: true },
+        );
+      }
+    }
     applyPhysicalGestureMovement(inputs, dt);
+  }
+  for (let index = 0; index < keyboardDanceQueue.length; index += 1) {
+    if (!keyboardDanceQueue[index]) continue;
+    const input = inputs[index] ?? { active: false, hold: true };
+    inputs[index] = {
+      ...input,
+      active: true,
+      hold: false,
+      body: input.body ?? { x: puppets[index].pos.x, y: puppets[index].pos.y },
+      danceTrigger: true,
+      danceKeepOnHold: true,
+    };
+    keyboardDanceQueue[index] = false;
   }
   const active = puppets.slice(0, storyState ? 2 : controller.puppetCount);
   // in "face each other" mode each character keeps its eyes on the other
