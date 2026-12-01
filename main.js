@@ -1,12 +1,12 @@
 import { Renderer, STAGE_W, STAGE_H } from './renderer.js';
-import { Puppet } from './rig.js?v=20261129-physical-sync';
+import { Puppet } from './rig.js?v=20261129-web-music-angklung-initfix';
 import { CHARACTERS, CHARACTER_LIST, CHARACTER_LORE, DEFAULT_CHARACTER, DEFAULT_PAIR, characterTextures } from './characters.js';
-import { HandTracker } from './tracking.js?v=20261129-physical-sync';
-import { Controller } from './controller.js?v=20261129-physical-sync';
+import { HandTracker } from './tracking.js?v=20261129-web-music-angklung-initfix';
+import { Controller } from './controller.js?v=20261129-web-music-angklung-initfix';
 import { BackgroundMusic, BeatClock } from './audio.js';
 import { Affine, clamp, noise1, smoothstep } from './math.js';
 import { STORIES, storyInputs, storySpeakerInputs } from './stories.js';
-import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js?v=20261129-physical-sync';
+import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js?v=20261129-web-music-angklung-initfix';
 
 const $ = (id) => document.getElementById(id);
 applyTranslations();
@@ -368,16 +368,46 @@ const characterGalleryGrid = $('character-gallery-grid');
 const practiceModal = $('practice-modal');
 const physicalPlayModal = $('physical-play-modal');
 const physicalLivePanel = $('physical-live-panel');
+const angklungControlsPanel = $('angklung-controls-panel');
+const angklungControlsToggle = $('angklung-controls-toggle');
 let physicalSerialPort = null;
 let physicalSerialConnection = null;
 let physicalPortStatusKey = 'physical.status-idle';
 let physicalDisconnectListener = null;
+let physicalAngklungPort = null;
+let physicalAngklungConnection = null;
+let physicalAngklungDisconnectListener = null;
+let physicalAngklungConnectPending = false;
+let physicalAngklungPendingTimer = 0;
+const physicalAngklungState = {
+  ready: false,
+  playing: null,
+  repeat: null,
+  vibration: null,
+  song: '',
+  pending: null,
+  statusKey: 'physical.angklung-disconnected',
+};
+const angklungSyncState = {
+  active: false,
+  taps: [],
+  periodSeconds: 0,
+  anchorAudioTime: 0,
+  nextBeat: 1,
+  beatNumber: 0,
+  lastAudioTime: null,
+  frameId: 0,
+  statusKey: 'angklung.sync-idle',
+};
 let physicalProtocolReady = false;
 let physicalSessionActive = false;
 let physicalSessionTimer = null;
 let physicalPreviousSource = 'demo';
 let physicalPreviousCharacterMode = 'two';
 let physicalPreviousFingerMode = 'thumb-index';
+let physicalPreviousHandRoleMapping = false;
+let physicalPreviousDemoPaused = false;
+let physicalAutoPlayActive = false;
 let physicalReturnToStart = false;
 let physicalLastStatus = { X: 0, Y: 0, B: 0 };
 let physicalStatusBusy = false;
@@ -396,6 +426,11 @@ const physicalServoSent = [0, 0, 0, 0];
 const PHYSICAL_WEB_LIMIT_MM = 110;
 const PHYSICAL_LIMIT_MARGIN_MM = 0.1;
 const physicalFirmwareLimits = { X: null, Y: null };
+const PHYSICAL_FEED_MIN_MM_S = 2;
+const PHYSICAL_FEED_MAX_MM_S = 15;
+const PHYSICAL_FEED_DEFAULT_MM_S = 5;
+let physicalFeedRate = PHYSICAL_FEED_DEFAULT_MM_S;
+let physicalFeedRateSupported = true;
 const PHYSICAL_SYNC_MAX_STEP_MM = 1.5;
 const PHYSICAL_GESTURE_SPEED_MM_S = 10;
 let physicalScreenOrigin = { X: null, Y: null };
@@ -435,6 +470,7 @@ const STORY_NARRATION_MUSIC_DUCK_SECONDS = 0.25;
 function showChromeForActivity() {
   clearTimeout(chromeHideTimer);
   document.body.classList.remove('chrome-hidden');
+  if (physicalSessionActive) return;
   if (isRecording) return;
   if (!storyState && controller.source !== 'camera') return;
 
@@ -447,6 +483,7 @@ function showChromeForActivity() {
       characterGalleryModal.open ||
       practiceModal.open ||
       physicalPlayModal.open ||
+      !angklungControlsPanel.hidden ||
       practiceState;
     if (!overlayOpen) document.body.classList.add('chrome-hidden');
   }, CHROME_HIDE_DELAY);
@@ -1171,6 +1208,7 @@ function closeCharacterGallery() {
 }
 function openPhysicalPlay() {
   if (physicalSessionActive) {
+    setPhysicalControlsOpen(true);
     physicalLivePanel.focus();
     return;
   }
@@ -1189,6 +1227,139 @@ function setPhysicalPortStatus(key, state = '') {
   const dot = document.querySelector('.physical-status-dot');
   dot.classList.toggle('is-connected', state === 'connected');
   dot.classList.toggle('is-error', state === 'error');
+}
+function clearPhysicalAngklungPending() {
+  clearTimeout(physicalAngklungPendingTimer);
+  physicalAngklungPendingTimer = 0;
+  physicalAngklungState.pending = null;
+}
+function renderPhysicalAngklungControls() {
+  const status = $('physical-angklung-status');
+  if (status) {
+    status.textContent = t(physicalAngklungState.statusKey, {
+      song: physicalAngklungState.song || '',
+    });
+  }
+  const connected = Boolean(physicalAngklungPort);
+  const ready = connected && physicalAngklungState.ready;
+  const pending = Boolean(physicalAngklungState.pending);
+  const manualControlsBusy = pending || angklungSyncState.active;
+  $('physical-angklung-connect').disabled = connected || physicalAngklungConnectPending;
+  $('physical-angklung-disconnect').disabled = !connected;
+  document.querySelectorAll('[data-angklung-note]').forEach((button) => {
+    button.disabled = !ready || manualControlsBusy;
+  });
+
+  const play = $('physical-angklung-play');
+  play.textContent = t(
+    physicalAngklungState.playing === null
+      ? 'physical.angklung-waiting'
+      : physicalAngklungState.playing
+        ? 'physical.angklung-stop'
+        : 'physical.angklung-play',
+  );
+  play.disabled = !ready || physicalAngklungState.playing === null || manualControlsBusy;
+  $('physical-angklung-next').disabled = !ready || manualControlsBusy;
+  $('physical-angklung-restart').disabled = !ready || manualControlsBusy;
+
+  const repeat = $('physical-angklung-repeat');
+  repeat.disabled = !ready || physicalAngklungState.repeat === null || manualControlsBusy;
+  repeat.setAttribute('aria-pressed', String(physicalAngklungState.repeat === true));
+  repeat.textContent = t(physicalAngklungState.repeat ? 'physical.angklung-repeat-on' : 'physical.angklung-repeat-off');
+
+  const vibration = $('physical-angklung-vibration');
+  vibration.disabled = !ready || physicalAngklungState.vibration === null || manualControlsBusy;
+  vibration.setAttribute('aria-pressed', String(physicalAngklungState.vibration === true));
+  vibration.textContent = t(physicalAngklungState.vibration ? 'physical.angklung-vibration-on' : 'physical.angklung-vibration-off');
+  renderAngklungSyncControls();
+}
+function renderAngklungSyncControls() {
+  const status = $('angklung-sync-status');
+  if (status) {
+    status.textContent = t(angklungSyncState.statusKey, {
+      count: angklungSyncState.taps.length,
+      bpm: Math.round(60 / (angklungSyncState.periodSeconds || 1)),
+    });
+  }
+  const ready = Boolean(physicalAngklungPort) && physicalAngklungState.ready;
+  $('angklung-sync-tap').disabled = !ready;
+  $('angklung-sync-stop').disabled = !angklungSyncState.active;
+  $('angklung-sync-tap').textContent = t('angklung.sync-tap', {
+    count: angklungSyncState.active ? 4 : angklungSyncState.taps.length,
+  });
+}
+function resetPhysicalAngklungState(statusKey = 'physical.angklung-disconnected') {
+  stopAngklungSync('angklung.sync-wait-board');
+  clearPhysicalAngklungPending();
+  Object.assign(physicalAngklungState, {
+    ready: false,
+    playing: null,
+    repeat: null,
+    vibration: null,
+    song: '',
+    pending: null,
+    statusKey,
+  });
+  renderPhysicalAngklungControls();
+}
+function acknowledgePhysicalAngklung(action) {
+  if (physicalAngklungState.pending === action) clearPhysicalAngklungPending();
+}
+function parsePhysicalAngklungLine(line) {
+  if (/PLAYLIST ANGKLUNG/i.test(line)) {
+    physicalAngklungState.ready = true;
+    // These are the defaults in the supplied sketch's setup path.
+    physicalAngklungState.repeat = true;
+    physicalAngklungState.vibration = true;
+    physicalAngklungState.statusKey = 'physical.angklung-ready';
+  }
+  if (/>>> MULAI PLAYLIST/i.test(line)) {
+    physicalAngklungState.ready = true;
+    physicalAngklungState.playing = true;
+    physicalAngklungState.statusKey = physicalAngklungState.song
+      ? 'physical.angklung-playing'
+      : 'physical.angklung-ready';
+    acknowledgePhysicalAngklung('play');
+    acknowledgePhysicalAngklung('restart');
+  } else if (/>>> STOP <<<|>>> STOP/i.test(line)) {
+    physicalAngklungState.playing = false;
+    physicalAngklungState.statusKey = 'physical.angklung-stopped';
+    acknowledgePhysicalAngklung('play');
+  } else if (/PLAYLIST SELESAI/i.test(line)) {
+    physicalAngklungState.playing = false;
+    physicalAngklungState.statusKey = 'physical.angklung-finished';
+  }
+
+  const repeat = line.match(/Ulang playlist:\s*(ON|OFF)/i);
+  if (repeat) {
+    physicalAngklungState.ready = true;
+    physicalAngklungState.repeat = repeat[1].toUpperCase() === 'ON';
+    physicalAngklungState.statusKey = physicalAngklungState.playing
+      ? 'physical.angklung-playing'
+      : 'physical.angklung-ready';
+    acknowledgePhysicalAngklung('repeat');
+  }
+  const vibration = line.match(/Getar:\s*(ON|OFF)/i);
+  if (vibration) {
+    physicalAngklungState.ready = true;
+    physicalAngklungState.vibration = vibration[1].toUpperCase() === 'ON';
+    physicalAngklungState.statusKey = physicalAngklungState.playing
+      ? 'physical.angklung-playing'
+      : 'physical.angklung-ready';
+    acknowledgePhysicalAngklung('vibration');
+  }
+
+  const song = line.match(/^---\s*\[\d+\/\d+\]\s*(.+?)\s*---$/);
+  if (song) {
+    physicalAngklungState.ready = true;
+    physicalAngklungState.playing = true;
+    physicalAngklungState.song = song[1];
+    physicalAngklungState.statusKey = 'physical.angklung-playing';
+    acknowledgePhysicalAngklung('next');
+    acknowledgePhysicalAngklung('restart');
+  }
+  if (/^Siap di event\b/i.test(line)) acknowledgePhysicalAngklung('next');
+  renderPhysicalAngklungControls();
 }
 function parsePhysicalStatus(line) {
   const values = Object.fromEntries([...line.matchAll(/([A-Z]+)\s*=\s*([+-]?(?:\d+\.?\d*|\.\d+))/gi)]
@@ -1246,9 +1417,19 @@ function renderPhysicalLimits() {
 }
 function renderPhysicalPositionWarning() {
   const state = $('physical-live-state');
+  const autoShortcut = $('physical-auto-shortcut');
+  if (autoShortcut) {
+    autoShortcut.disabled = !physicalSessionActive || physicalAutoPlayActive;
+    autoShortcut.textContent = t(
+      physicalAutoPlayActive ? 'physical.auto-shortcut-active' : 'physical.auto-shortcut',
+    );
+  }
   if (!state) return;
   if (physicalPositionWarning) {
+    if (physicalSessionActive) setPhysicalControlsOpen(true);
     state.textContent = t('physical.position-warning', physicalPositionWarning);
+  } else if (physicalAutoPlayActive) {
+    state.textContent = t('physical.live-auto');
   } else {
     const handVisible = physicalGestureState.left.active !== null || physicalGestureState.right.active !== null;
     state.textContent = t(handVisible ? 'physical.live-ready' : 'physical.live-no-hands');
@@ -1268,6 +1449,21 @@ function applyPhysicalGestureMovement(inputs, dt) {
     input.body.x += physicalGestureOffset[axis];
   }
 }
+function activatePhysicalAutoPlay() {
+  if (!physicalSessionActive || physicalAutoPlayActive) return;
+  // Keep the current physical session and its calibrated screen/rail origin;
+  // only change the virtual movement source to the existing demo choreography.
+  physicalAutoPlayActive = true;
+  controller.source = 'demo';
+  controller.demoPaused = false;
+  renderPhysicalPositionWarning();
+}
+function setPhysicalControlsOpen(open) {
+  const toggle = $('physical-controls-toggle');
+  physicalLivePanel.hidden = !open;
+  toggle.hidden = !physicalSessionActive;
+  toggle.setAttribute('aria-pressed', String(open));
+}
 function physicalScreenTarget(axis, puppetPosition) {
   if (physicalScreenOrigin[axis] === null || !Number.isFinite(puppetPosition)) {
     return physicalMotorOrigin[axis];
@@ -1275,6 +1471,18 @@ function physicalScreenTarget(axis, puppetPosition) {
   const mmPerPixel = 220 / Math.max(1, view.w);
   return physicalMotorOrigin[axis] +
     (puppetPosition - physicalScreenOrigin[axis]) * mmPerPixel;
+}
+function updatePhysicalAutoServos() {
+  if (!physicalAutoPlayActive) return;
+  // Alternate the two arm servos on each puppet in a gentle, slow wave.
+  // Commands are only sent when a target changes, not on every animation frame.
+  const phase = Math.floor(performance.now() / 700);
+  for (let puppet = 0; puppet < 2; puppet += 1) {
+    const firstServo = puppet === 0 ? 2 : 0;
+    const raised = (phase + puppet) % 2 === 0;
+    physicalServoTargets[firstServo] = raised ? 25 : 0;
+    physicalServoTargets[firstServo + 1] = raised ? 0 : 25;
+  }
 }
 function resetPhysicalLimits() {
   physicalFirmwareLimits.X = null;
@@ -1329,6 +1537,273 @@ function createPhysicalSerialConnection(port) {
     }
   })();
   return connection;
+}
+function createPhysicalAngklungConnection(port) {
+  const connection = {
+    port,
+    reader: port.readable.getReader(),
+    writer: port.writable.getWriter(),
+    decoder: new TextDecoder(),
+    buffer: '',
+    queue: Promise.resolve(),
+    closed: false,
+    intentionalClose: false,
+    readError: null,
+    readTask: null,
+  };
+  connection.readTask = (async () => {
+    try {
+      while (!connection.closed) {
+        const { value, done } = await connection.reader.read();
+        if (done) break;
+        connection.buffer += connection.decoder.decode(value, { stream: true });
+        let newline = connection.buffer.indexOf('\n');
+        while (newline >= 0) {
+          const line = connection.buffer.slice(0, newline).trim();
+          connection.buffer = connection.buffer.slice(newline + 1);
+          if (line) parsePhysicalAngklungLine(line);
+          newline = connection.buffer.indexOf('\n');
+        }
+      }
+    } catch (error) {
+      connection.readError = error;
+    } finally {
+      connection.closed = true;
+      try { connection.reader.releaseLock(); } catch {}
+      if (!connection.intentionalClose && physicalAngklungConnection === connection) {
+        const portToClose = physicalAngklungPort;
+        physicalAngklungConnection = null;
+        physicalAngklungPort = null;
+        if (physicalAngklungDisconnectListener) {
+          navigator.serial.removeEventListener('disconnect', physicalAngklungDisconnectListener);
+          physicalAngklungDisconnectListener = null;
+        }
+        resetPhysicalAngklungState(
+          connection.readError ? 'physical.angklung-error' : 'physical.angklung-disconnected',
+        );
+        try { connection.writer.releaseLock(); } catch {}
+        try { await portToClose?.close(); } catch {}
+      }
+    }
+  })();
+  return connection;
+}
+async function connectPhysicalAngklung() {
+  if (!window.isSecureContext || !('serial' in navigator)) {
+    resetPhysicalAngklungState('physical.angklung-unsupported');
+    return;
+  }
+  if (physicalAngklungPort || physicalAngklungConnectPending) return;
+
+  physicalAngklungConnectPending = true;
+  physicalAngklungState.statusKey = 'physical.angklung-connecting';
+  renderPhysicalAngklungControls();
+  let selectedPort;
+  try {
+    selectedPort = await navigator.serial.requestPort();
+    await selectedPort.open({ baudRate: 115200 });
+    physicalAngklungPort = selectedPort;
+    physicalAngklungConnection = createPhysicalAngklungConnection(selectedPort);
+    physicalAngklungDisconnectListener = (event) => {
+      if (event.target !== selectedPort && event.port !== selectedPort) return;
+      void disconnectPhysicalAngklung(false);
+    };
+    navigator.serial.addEventListener('disconnect', physicalAngklungDisconnectListener);
+    physicalAngklungState.ready = false;
+    physicalAngklungState.playing = null;
+    physicalAngklungState.repeat = null;
+    physicalAngklungState.vibration = null;
+    physicalAngklungState.song = '';
+    physicalAngklungState.statusKey = 'physical.angklung-waiting-status';
+  } catch (error) {
+    console.warn('Could not connect to the Angklung board:', error);
+    if (selectedPort && physicalAngklungPort === selectedPort) {
+      await disconnectPhysicalAngklung(false);
+    } else {
+      resetPhysicalAngklungState(
+        error?.name === 'AbortError' || error?.name === 'NotFoundError'
+          ? 'physical.angklung-disconnected'
+          : 'physical.angklung-error',
+      );
+    }
+  } finally {
+    physicalAngklungConnectPending = false;
+    renderPhysicalAngklungControls();
+  }
+}
+async function disconnectPhysicalAngklung(showStatus = true) {
+  const port = physicalAngklungPort;
+  const connection = physicalAngklungConnection;
+  physicalAngklungPort = null;
+  physicalAngklungConnection = null;
+  if (physicalAngklungDisconnectListener) {
+    navigator.serial.removeEventListener('disconnect', physicalAngklungDisconnectListener);
+    physicalAngklungDisconnectListener = null;
+  }
+  clearPhysicalAngklungPending();
+  if (connection) {
+    connection.intentionalClose = true;
+    connection.closed = true;
+    try { await connection.reader.cancel(); } catch {}
+    try { await connection.readTask; } catch {}
+    try { connection.writer.releaseLock(); } catch {}
+  }
+  try {
+    await port?.close();
+    resetPhysicalAngklungState('physical.angklung-disconnected');
+  } catch (error) {
+    console.warn('Could not close the Angklung serial port:', error);
+    resetPhysicalAngklungState(showStatus ? 'physical.angklung-error' : 'physical.angklung-disconnected');
+  }
+}
+function sendPhysicalAngklungCommand(command, action) {
+  const connection = physicalAngklungConnection;
+  if (!connection || connection.closed || !physicalAngklungState.ready || physicalAngklungState.pending) return;
+  physicalAngklungState.pending = action;
+  clearTimeout(physicalAngklungPendingTimer);
+  physicalAngklungPendingTimer = setTimeout(() => {
+    if (physicalAngklungState.pending !== action) return;
+    clearPhysicalAngklungPending();
+    physicalAngklungState.ready = false;
+    physicalAngklungState.playing = null;
+    physicalAngklungState.repeat = null;
+    physicalAngklungState.vibration = null;
+    physicalAngklungState.statusKey = 'physical.angklung-command-timeout';
+    renderPhysicalAngklungControls();
+  }, 2500);
+  renderPhysicalAngklungControls();
+  const operation = connection.queue.then(() =>
+    connection.writer.write(new TextEncoder().encode(command)),
+  );
+  connection.queue = operation.catch(() => {});
+  operation.catch((error) => {
+    console.warn('Could not send Angklung command:', error);
+    if (physicalAngklungState.pending === action) clearPhysicalAngklungPending();
+    physicalAngklungState.statusKey = 'physical.angklung-command-error';
+    renderPhysicalAngklungControls();
+  });
+}
+function sendPhysicalAngklungHit(noteIndex, durationMs = 120) {
+  const connection = physicalAngklungConnection;
+  if (!connection || connection.closed || !physicalAngklungState.ready) return;
+  const safeIndex = Math.trunc(Number(noteIndex));
+  if (!Number.isInteger(safeIndex) || safeIndex < 0 || safeIndex > 10) return;
+  const safeDuration = clamp(Math.trunc(Number(durationMs) || 120), 20, 400);
+  const operation = connection.queue.then(() =>
+    connection.writer.write(new TextEncoder().encode(`H${safeIndex},${safeDuration}\n`)),
+  );
+  connection.queue = operation.catch(() => {});
+  operation.catch((error) => {
+    console.warn('Could not send Angklung note:', error);
+    physicalAngklungState.statusKey = 'physical.angklung-command-error';
+    renderPhysicalAngklungControls();
+  });
+}
+const ANGKLUNG_SYNC_PATTERN = [0, 4, 2, 4, 5, 4, 2, 4];
+const ANGKLUNG_TAP_PHASE_ADJUSTMENT_SECONDS = 0.08;
+function tapAngklungSync() {
+  if (!physicalAngklungPort || !physicalAngklungState.ready) {
+    angklungSyncState.statusKey = 'angklung.sync-wait-board';
+    renderAngklungSyncControls();
+    return;
+  }
+  if (music.el.paused) {
+    angklungSyncState.statusKey = 'angklung.sync-wait-audio';
+    renderAngklungSyncControls();
+    return;
+  }
+  if (angklungSyncState.active) stopAngklungSync('angklung.sync-idle');
+  const audioTime = music.el.currentTime;
+  const taps = angklungSyncState.taps;
+  const interval = taps.length ? audioTime - taps[taps.length - 1] : 0;
+  if (taps.length && (interval < 0.22 || interval > 1.8)) taps.length = 0;
+  taps.push(audioTime);
+  if (taps.length > 4) taps.shift();
+  if (taps.length < 4) {
+    angklungSyncState.statusKey = 'angklung.sync-tap-count';
+    renderAngklungSyncControls();
+    return;
+  }
+
+  const intervals = taps.slice(1).map((time, index) => time - taps[index]).sort((a, b) => a - b);
+  const period = intervals[1];
+  if (!Number.isFinite(period) || period < 0.25 || period > 1.6) {
+    angklungSyncState.taps.length = 0;
+    angklungSyncState.statusKey = 'angklung.sync-retap';
+    renderAngklungSyncControls();
+    return;
+  }
+  angklungSyncState.active = true;
+  angklungSyncState.periodSeconds = period;
+  // A small phase adjustment compensates for the user's tap response delay.
+  angklungSyncState.anchorAudioTime = audioTime - ANGKLUNG_TAP_PHASE_ADJUSTMENT_SECONDS;
+  angklungSyncState.nextBeat = 1;
+  angklungSyncState.beatNumber = 0;
+  angklungSyncState.lastAudioTime = audioTime;
+  angklungSyncState.taps.length = 0;
+  angklungSyncState.statusKey = 'angklung.sync-active';
+  if (physicalAngklungState.playing === true) sendPhysicalAngklungCommand('s', 'play');
+  renderAngklungSyncControls();
+  scheduleAngklungSyncFrame();
+}
+function stopAngklungSync(statusKey = 'angklung.sync-stopped') {
+  angklungSyncState.active = false;
+  angklungSyncState.taps.length = 0;
+  if (angklungSyncState.frameId) cancelAnimationFrame(angklungSyncState.frameId);
+  angklungSyncState.frameId = 0;
+  angklungSyncState.statusKey = statusKey;
+  if (typeof $ === 'function' && $('angklung-sync-status')) renderPhysicalAngklungControls();
+}
+function scheduleAngklungSyncFrame() {
+  if (!angklungSyncState.active || angklungSyncState.frameId || music.el.paused) return;
+  angklungSyncState.frameId = requestAnimationFrame(runAngklungSyncFrame);
+}
+function runAngklungSyncFrame() {
+  angklungSyncState.frameId = 0;
+  if (!angklungSyncState.active) return;
+  if (!physicalAngklungPort || !physicalAngklungState.ready) {
+    stopAngklungSync('angklung.sync-wait-board');
+    return;
+  }
+  if (music.el.paused) {
+    angklungSyncState.statusKey = 'angklung.sync-paused';
+    renderAngklungSyncControls();
+    return;
+  }
+  const audioTime = music.el.currentTime;
+  if (angklungSyncState.lastAudioTime !== null && audioTime < angklungSyncState.lastAudioTime - 0.25) {
+    angklungSyncState.anchorAudioTime = audioTime;
+    angklungSyncState.nextBeat = 1;
+    angklungSyncState.beatNumber = 0;
+  } else if (angklungSyncState.lastAudioTime !== null &&
+      audioTime - angklungSyncState.lastAudioTime > angklungSyncState.periodSeconds * 1.25) {
+    const passedBeat = Math.floor(
+      (audioTime - angklungSyncState.anchorAudioTime) / angklungSyncState.periodSeconds,
+    );
+    angklungSyncState.nextBeat = Math.max(angklungSyncState.nextBeat, passedBeat + 1);
+    angklungSyncState.beatNumber = angklungSyncState.nextBeat - 1;
+  }
+  angklungSyncState.lastAudioTime = audioTime;
+  const beatTime = angklungSyncState.anchorAudioTime +
+    angklungSyncState.nextBeat * angklungSyncState.periodSeconds;
+  if (audioTime >= beatTime) {
+    const note = ANGKLUNG_SYNC_PATTERN[angklungSyncState.beatNumber % ANGKLUNG_SYNC_PATTERN.length];
+    const hitMs = clamp(Math.round(angklungSyncState.periodSeconds * 300), 80, 250);
+    sendPhysicalAngklungHit(note, hitMs);
+    angklungSyncState.nextBeat += 1;
+    angklungSyncState.beatNumber += 1;
+  }
+  scheduleAngklungSyncFrame();
+}
+function setAngklungControlsOpen(open, restoreFocus = false) {
+  angklungControlsPanel.hidden = !open;
+  angklungControlsToggle.setAttribute('aria-expanded', String(open));
+  if (open) {
+    showChromeForActivity();
+    angklungControlsPanel.focus();
+  } else if (restoreFocus) {
+    angklungControlsToggle.focus();
+  }
 }
 function waitForPhysicalLine(connection, test, timeoutMs = 1800) {
   const queuedIndex = connection.lines.findIndex(test);
@@ -1394,12 +1869,52 @@ async function physicalSetupCommand(command) {
     // Setup replies are short; a long wait only delays a clear failure when an
     // alternate firmware does not implement an optional command.
     await physicalCommand(command, undefined, 1200);
+    return true;
   } catch (error) {
     // Older/alternate Nano sketches may not implement every optional setup
     // command (F/A/V/T/K/C). A clear ERR should not abort the whole session;
     // the firmware keeps its current/default setting. Timeouts still abort.
     if (!/\bERR\b/i.test(error.message)) throw error;
     console.warn(`Nano rejected setup command "${command}"; continuing with firmware defaults.`, error);
+    return false;
+  }
+}
+function syncPhysicalSpeedControls(value = physicalFeedRate) {
+  const rate = clamp(Number(value) || PHYSICAL_FEED_DEFAULT_MM_S, PHYSICAL_FEED_MIN_MM_S, PHYSICAL_FEED_MAX_MM_S);
+  physicalFeedRate = rate;
+  for (const [inputId, outputId] of [
+    ['physical-speed-setup', 'physical-speed-setup-value'],
+    ['physical-speed-live', 'physical-speed-live-value'],
+  ]) {
+    const input = $(inputId);
+    const output = $(outputId);
+    if (!input || !output) continue;
+    input.value = String(rate);
+    input.setAttribute('aria-valuetext', `${rate} mm/s`);
+    output.value = `${rate} mm/s`;
+    output.textContent = `${rate} mm/s`;
+  }
+  const liveInput = $('physical-speed-live');
+  if (liveInput) liveInput.disabled = physicalSessionActive && !physicalFeedRateSupported;
+  return rate;
+}
+async function applyPhysicalSpeed() {
+  const rate = syncPhysicalSpeedControls($('physical-speed-setup').value);
+  if (!physicalSessionActive) return;
+  const status = $('physical-speed-status');
+  if (!physicalFeedRateSupported) {
+    status.textContent = t('physical.speed-unsupported');
+    return;
+  }
+  status.textContent = t('physical.speed-applying');
+  try {
+    const supported = await physicalSetupCommand(`F${rate}`);
+    physicalFeedRateSupported = supported;
+    status.textContent = t(supported ? 'physical.speed-applied' : 'physical.speed-unsupported', { rate });
+    syncPhysicalSpeedControls(rate);
+  } catch (error) {
+    console.warn('Could not apply physical rail speed:', error);
+    status.textContent = t('physical.speed-failed');
   }
 }
 function physicalStatus() {
@@ -1670,11 +2185,11 @@ async function physicalHardwareTick() {
       renderPhysicalPositionWarning();
     }
 
-    // A puppet must not move the rail unless at least one real hand is being
-    // tracked. The rig holds the last pose when hands disappear; never turn
-    // that stale pose into a new rail command.
-    const handsTracked = controller.status.hands > 0;
-    if (!handsTracked) physicalServoTargets.fill(0);
+    // Manual mode requires a live hand. Automatic mode intentionally uses the
+    // demo choreography as the virtual puppet's source of motion instead.
+    const movementEnabled = physicalAutoPlayActive || controller.status.hands > 0;
+    if (physicalAutoPlayActive) updatePhysicalAutoServos();
+    else if (!movementEnabled) physicalServoTargets.fill(0);
 
     for (let index = 0; index < physicalServoTargets.length; index += 1) {
       if (!physicalSessionActive) return;
@@ -1683,7 +2198,7 @@ async function physicalHardwareTick() {
       physicalServoSent[index] = physicalServoTargets[index];
     }
 
-    if (!physicalSessionActive || physicalLastStatus.B !== 0 || !handsTracked) return;
+    if (!physicalSessionActive || physicalLastStatus.B !== 0 || !movementEnabled) return;
     const targets = {};
     for (const [axis, puppetIndex] of [['X', 1], ['Y', 0]]) {
       const puppet = puppets[puppetIndex];
@@ -1737,19 +2252,27 @@ async function startPhysicalSession() {
   const startButton = $('physical-start');
   startButton.disabled = true;
   setPhysicalPortStatus('physical.status-starting');
+  const autoPlay = $('physical-auto-play').checked;
+  syncPhysicalSpeedControls($('physical-speed-setup').value);
+  physicalFeedRateSupported = true;
   physicalReturnToStart = !intro.classList.contains('gone');
   physicalPreviousSource = controller.source;
   physicalPreviousCharacterMode = controller.settings.characters;
   physicalPreviousFingerMode = controller.settings.fingers;
+  physicalPreviousHandRoleMapping = controller.physicalHandRoleMapping;
+  physicalPreviousDemoPaused = controller.demoPaused;
 
   try {
-    // Open the camera before sending configuration or servo commands.
-    if (!(await startCamera(true))) throw new Error('camera');
+    // Manual play needs the camera. Automatic play uses the on-screen demo
+    // choreography as its movement source and does not request camera access.
+    if (!autoPlay && !(await startCamera(true))) throw new Error('camera');
+    physicalAutoPlayActive = false;
     controller.settings.characters = 'two';
     // Physical play uses index + middle finger as its arm rods. Keep the
     // user's configured pair untouched for every other mode and restore it
     // when this physical session ends.
     controller.settings.fingers = 'index-middle';
+    controller.physicalHandRoleMapping = true;
     applyFacing();
 
     resetPhysicalLimits();
@@ -1768,7 +2291,8 @@ async function startPhysicalSession() {
       }
       if (!status[`C${axis}`]) await physicalSetupCommand(`C${axis}`);
     }
-    for (const command of ['F20', 'A50', 'V10', 'T1', 'S1 0', 'S2 0', 'S3 0', 'S4 0']) {
+    physicalFeedRateSupported = await physicalSetupCommand(`F${physicalFeedRate}`);
+    for (const command of ['A50', 'V10', 'T1', 'S1 0', 'S2 0', 'S3 0', 'S4 0']) {
       await physicalSetupCommand(command);
     }
     // Confirm the link is still healthy and the carriage did not move while
@@ -1776,6 +2300,13 @@ async function startPhysicalSession() {
     const readyStatus = await physicalStatus();
     if (readyStatus.B !== 0 || Math.abs(readyStatus.X) > 0.5 || Math.abs(readyStatus.Y) > 0.5) {
       throw new Error('center');
+    }
+    if (autoPlay) {
+      physicalAutoPlayActive = true;
+      controller.source = 'demo';
+      controller.demoPaused = false;
+      intro.classList.add('gone');
+      showChromeForActivity();
     }
     physicalServoTargets.fill(0);
     physicalServoSent.fill(0);
@@ -1795,15 +2326,21 @@ async function startPhysicalSession() {
     physicalScreenOrigin = { X: puppets[1].pos.x, Y: puppets[0].pos.x };
     physicalMotorOrigin = { X: readyStatus.X, Y: readyStatus.Y };
     physicalSessionActive = true;
-    physicalLivePanel.hidden = false;
+    setPhysicalControlsOpen(false);
+    showChromeForActivity();
     $('physical-live-details').open = false;
     physicalPlayModal.close();
     showPreview = true;
     syncPreview();
     renderPhysicalPositions();
-    $('physical-live-state').textContent = t('physical.live-ready');
+    renderPhysicalPositionWarning();
+    syncPhysicalSpeedControls();
+    $('physical-speed-status').textContent = physicalFeedRateSupported
+      ? ''
+      : t('physical.speed-unsupported');
+    $('physical-live-state').textContent = t(autoPlay ? 'physical.live-auto' : 'physical.live-ready');
     physicalSessionTimer = setInterval(physicalHardwareTick, 100);
-    physicalLivePanel.focus();
+    $('physical-controls-toggle').focus();
   } catch (error) {
     console.error('Could not start physical play:', error);
     if (error.message === 'camera') setPhysicalPortStatus('physical.status-camera-error', 'error');
@@ -1814,8 +2351,11 @@ async function startPhysicalSession() {
     }
     controller.settings.characters = physicalPreviousCharacterMode;
     controller.settings.fingers = physicalPreviousFingerMode;
+    controller.physicalHandRoleMapping = physicalPreviousHandRoleMapping;
     applyFacing();
     controller.source = physicalPreviousSource;
+    controller.demoPaused = physicalPreviousDemoPaused;
+    physicalAutoPlayActive = false;
     if (physicalPreviousSource !== 'camera' && tracker.ready) tracker.stop();
     if (physicalReturnToStart) intro.classList.remove('gone');
     physicalReturnToStart = false;
@@ -1831,7 +2371,8 @@ async function stopPhysicalSession(showSetup = true, sendFinalServos = true) {
   physicalStatusFailures = 0;
   physicalPositionWarning = null;
   physicalPositionHalted = false;
-  physicalLivePanel.hidden = true;
+  physicalAutoPlayActive = false;
+  setPhysicalControlsOpen(false);
   resetPhysicalLimits();
   if (!wasActive) {
     syncPhysicalStartButton();
@@ -1855,6 +2396,8 @@ async function stopPhysicalSession(showSetup = true, sendFinalServos = true) {
   controller.source = physicalPreviousSource;
   controller.settings.characters = physicalPreviousCharacterMode;
   controller.settings.fingers = physicalPreviousFingerMode;
+  controller.physicalHandRoleMapping = physicalPreviousHandRoleMapping;
+  controller.demoPaused = physicalPreviousDemoPaused;
   applyFacing();
   if (physicalPreviousSource !== 'camera' && tracker.ready) tracker.stop();
   if (physicalReturnToStart) intro.classList.remove('gone');
@@ -1929,11 +2472,51 @@ $('open-gesture-practice').addEventListener('click', (event) => openGesturePract
 $('open-physical-play').addEventListener('click', openPhysicalPlay);
 $('physical-connect-port').addEventListener('click', connectPhysicalPort);
 $('physical-disconnect-port').addEventListener('click', disconnectPhysicalPort);
+$('physical-angklung-connect').addEventListener('click', connectPhysicalAngklung);
+$('physical-angklung-disconnect').addEventListener('click', () => disconnectPhysicalAngklung());
+$('physical-angklung-play').addEventListener('click', () => sendPhysicalAngklungCommand('s', 'play'));
+$('physical-angklung-next').addEventListener('click', () => sendPhysicalAngklungCommand('n', 'next'));
+$('physical-angklung-restart').addEventListener('click', () => sendPhysicalAngklungCommand('p', 'restart'));
+$('physical-angklung-repeat').addEventListener('click', () => sendPhysicalAngklungCommand('r', 'repeat'));
+$('physical-angklung-vibration').addEventListener('click', () => sendPhysicalAngklungCommand('g', 'vibration'));
+$('angklung-sync-tap').addEventListener('click', tapAngklungSync);
+$('angklung-sync-stop').addEventListener('click', () => stopAngklungSync());
+document.querySelectorAll('[data-angklung-note]').forEach((button) => {
+  button.addEventListener('click', () => sendPhysicalAngklungHit(button.dataset.angklungNote));
+});
+angklungControlsToggle.addEventListener('click', () => {
+  setAngklungControlsOpen(angklungControlsPanel.hidden);
+});
+$('angklung-controls-close').addEventListener('click', () => setAngklungControlsOpen(false, true));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !angklungControlsPanel.hidden) {
+    setAngklungControlsOpen(false, true);
+  }
+});
+document.addEventListener('pointerdown', (event) => {
+  if (!angklungControlsPanel.hidden &&
+      !angklungControlsPanel.contains(event.target) &&
+      !angklungControlsToggle.contains(event.target)) {
+    setAngklungControlsOpen(false);
+  }
+});
+renderPhysicalAngklungControls();
 $('physical-start-form').addEventListener('submit', (event) => {
   event.preventDefault();
   startPhysicalSession();
 });
+$('physical-controls-toggle').addEventListener('click', () => {
+  if (!physicalSessionActive) return;
+  setPhysicalControlsOpen(physicalLivePanel.hidden);
+  showChromeForActivity();
+});
+$('physical-auto-shortcut').addEventListener('click', activatePhysicalAutoPlay);
 $('physical-stop').addEventListener('click', () => stopPhysicalSession(true));
+$('physical-speed-setup').addEventListener('input', (event) => syncPhysicalSpeedControls(event.currentTarget.value));
+$('physical-speed-live').addEventListener('input', (event) => syncPhysicalSpeedControls(event.currentTarget.value));
+$('physical-speed-setup').addEventListener('change', applyPhysicalSpeed);
+$('physical-speed-live').addEventListener('change', applyPhysicalSpeed);
+syncPhysicalSpeedControls();
 $('physical-center-confirm').addEventListener('change', syncPhysicalStartButton);
 $('physical-steps-x').addEventListener('input', syncPhysicalStartButton);
 $('physical-steps-y').addEventListener('input', syncPhysicalStartButton);
@@ -2242,6 +2825,22 @@ $('opt-size').addEventListener('input', (e) => {
 // ---------- backsound ----------
 const music = new BackgroundMusic(MUSIC_TRACKS[0].src);
 const beatClock = new BeatClock(music.el);
+music.el.addEventListener('play', () => {
+  if (!angklungSyncState.active) return;
+  angklungSyncState.statusKey = 'angklung.sync-active';
+  renderAngklungSyncControls();
+  scheduleAngklungSyncFrame();
+});
+music.el.addEventListener('pause', () => {
+  if (!angklungSyncState.active) return;
+  if (angklungSyncState.frameId) cancelAnimationFrame(angklungSyncState.frameId);
+  angklungSyncState.frameId = 0;
+  angklungSyncState.statusKey = 'angklung.sync-paused';
+  renderAngklungSyncControls();
+});
+music.el.addEventListener('seeking', () => {
+  if (angklungSyncState.active) stopAngklungSync('angklung.sync-retap');
+});
 window.wayang.music = music;
 window.wayang.beatClock = beatClock;
 const musicInput = $('opt-music');
@@ -2253,6 +2852,7 @@ async function startStoryMusic() {
   const track = MUSIC_TRACKS.find((item) => item.id === 'music-3');
   if (!track) throw new Error('Story music track "music-3" is not configured');
 
+  stopAngklungSync('angklung.sync-retap');
   const version = ++musicSelectionVersion;
   beatClock.setBeats(null);
   if (track.beats) beatClock.load(track.beats);
@@ -2269,6 +2869,7 @@ async function startStoryMusic() {
   }
 }
 function restoreStoryMusic(track) {
+  stopAngklungSync('angklung.sync-retap');
   const version = ++musicSelectionVersion;
   beatClock.setBeats(null);
   if (track.beats) beatClock.load(track.beats);
@@ -2287,6 +2888,7 @@ function refreshLocalizedOptions() {
   musicInput.value = musicTrack;
 }
 musicInput.addEventListener('change', async (e) => {
+  stopAngklungSync('angklung.sync-retap');
   const track = MUSIC_TRACKS.find((item) => item.id === e.target.value);
   if (!track) throw new Error(`Unknown music track "${e.target.value}"`);
   const version = ++musicSelectionVersion;
@@ -2349,6 +2951,8 @@ document.addEventListener('app-language-change', () => {
   syncStartHelpLabel();
   syncStartMotionLabel();
   renderPhysicalLimits();
+  renderPhysicalPositionWarning();
+  renderPhysicalAngklungControls();
   syncStageTools();
   updateHud();
   if (!quizModal.hidden) {
@@ -2995,7 +3599,7 @@ function tick(nowMs) {
     ? advanceStory(dt, nowSeconds)
     : demoPaused ? [] : controller.update(nowSeconds, view);
   if (physicalSessionActive) {
-    updatePhysicalGestureStates();
+    if (!physicalAutoPlayActive) updatePhysicalGestureStates();
     applyPhysicalGestureMovement(inputs, dt);
   }
   const active = puppets.slice(0, storyState ? 2 : controller.puppetCount);

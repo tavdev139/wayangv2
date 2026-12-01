@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=20261129-physical-setup-ui" />
+    <link rel="stylesheet" href="styles.css?v=20261201-angklung-toolbar-spacing" />
   </head>
   <body>
     <canvas id="stage" aria-label="Panggung wayang kulit" data-i18n-aria-label="stage.label"></canvas>
@@ -147,6 +147,12 @@
           <svg class="icon-record" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>
           <svg class="icon-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></svg>
         </button>
+        <button id="physical-controls-toggle" class="stage-tool physical-controls-toggle" type="button" aria-label="Pengaturan kontrol Wayang Fisik" title="Pengaturan kontrol Wayang Fisik" data-i18n-aria-label="physical.control-toggle" data-i18n-title="physical.control-toggle" aria-pressed="false" aria-controls="physical-live-panel" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M4 6h8m4 0h4M4 12h3m4 0h9M4 18h10m4 0h2"/>
+            <circle cx="14" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>
+          </svg>
+        </button>
         <button id="stage-fullscreen" class="stage-tool" type="button" aria-pressed="false" aria-label="Masuk layar penuh" title="Layar penuh (Shift+F)" data-i18n-aria-label="stage.fullscreen" data-i18n-title="stage.fullscreen.title">
           <svg class="icon-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <svg class="icon-compress" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -163,7 +169,64 @@
       <div class="pill" id="status" hidden><span class="dot"></span><span id="status-text"></span></div>
     </div>
 
+    <aside id="angklung-controls-panel" class="physical-live-panel angklung-controls-panel" aria-labelledby="angklung-panel-title" tabindex="-1" hidden>
+      <div class="physical-live-heading">
+        <h2 id="angklung-panel-title" data-i18n="angklung.panel-title">Kontrol Angklung</h2>
+        <button id="angklung-controls-close" class="physical-controls-close" type="button" aria-label="Tutup kontrol Angklung" data-i18n-aria-label="angklung.close">×</button>
+      </div>
+      <section class="physical-angklung-card" aria-labelledby="physical-angklung-title">
+        <div class="physical-angklung-heading">
+          <h3 id="physical-angklung-title" data-i18n="physical.angklung-title">Pengiring angklung</h3>
+          <p data-i18n="physical.angklung-help">Board ESP32 terpisah. Pilih port Angklung, bukan port Nano Wayang. Membuka port dapat me-reset board dan sketch mulai otomatis saat boot.</p>
+          <p data-i18n="angklung.sync-note">Tes nada manual menghentikan playlist internal ESP32. Sinkron otomatis dengan musik web perlu aransemen nada dan waktu untuk lagu yang dipilih.</p>
+        </div>
+        <div class="physical-angklung-connect">
+          <button id="physical-angklung-connect" class="btn small" type="button" data-i18n="physical.angklung-connect">Hubungkan ESP32</button>
+          <button id="physical-angklung-disconnect" class="btn small" type="button" data-i18n="physical.angklung-disconnect" disabled>Putuskan</button>
+        </div>
+        <p id="physical-angklung-status" class="physical-angklung-status" role="status" aria-live="polite" data-i18n="physical.angklung-disconnected">Angklung belum terhubung.</p>
+        <div class="physical-angklung-actions">
+          <button id="physical-angklung-play" class="btn small" type="button" disabled data-i18n="physical.angklung-waiting">Menunggu status…</button>
+          <button id="physical-angklung-next" class="btn small" type="button" disabled data-i18n="physical.angklung-next">Lagu berikutnya</button>
+          <button id="physical-angklung-restart" class="btn small" type="button" disabled data-i18n="physical.angklung-restart">Ulangi playlist</button>
+          <button id="physical-angklung-repeat" class="btn small" type="button" aria-pressed="false" disabled data-i18n="physical.angklung-repeat-off">Ulang playlist: mati</button>
+          <button id="physical-angklung-vibration" class="btn small" type="button" aria-pressed="false" disabled data-i18n="physical.angklung-vibration-off">Getar: mati</button>
+        </div>
+        <div class="angklung-note-test" role="group" aria-label="Tes nada Angklung" data-i18n-aria-label="angklung.note-test">
+          <span class="angklung-note-test-label" data-i18n="angklung.note-test">Tes nada</span>
+          <div class="angklung-note-grid">
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="0" disabled>Do</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="1" disabled>Re</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="2" disabled>Mi</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="3" disabled>Fa</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="4" disabled>Sol</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="5" disabled>La</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="6" disabled>Si</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="7" disabled>Do′</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="8" disabled>Re′</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="9" disabled>Mi′</button>
+            <button class="btn small angklung-note-button" type="button" data-angklung-note="10" disabled>Si rendah</button>
+          </div>
+        </div>
+        <div class="angklung-sync">
+          <h4 data-i18n="angklung.sync-title">Iringan musik Wayang</h4>
+          <p data-i18n="angklung.sync-help">Putar musik Wayang, lalu ketuk tombol mengikuti 4 ketukan. Angklung memainkan pola sederhana dengan tempo yang terukur.</p>
+          <div class="angklung-sync-actions">
+            <button id="angklung-sync-tap" class="btn small" type="button" disabled data-i18n="angklung.sync-tap-label">Ketuk mengikuti musik (0/4)</button>
+            <button id="angklung-sync-stop" class="btn small" type="button" disabled data-i18n="angklung.sync-stop">Stop iringan</button>
+          </div>
+          <p id="angklung-sync-status" class="angklung-sync-status" role="status" aria-live="polite" data-i18n="angklung.sync-idle">Iringan otomatis belum aktif.</p>
+        </div>
+        <small class="physical-angklung-note" data-i18n="physical.angklung-disconnect-note">Menghentikan Wayang atau memutus USB tidak menghentikan Angklung. Tekan Stop Angklung terlebih dahulu.</small>
+      </section>
+    </aside>
+
     <div id="sound-control" class="sound-control">
+      <button id="angklung-controls-toggle" class="icon-btn angklung-controls-toggle" type="button" aria-label="Kontrol Angklung" title="Kontrol Angklung" data-i18n-aria-label="angklung.control-toggle" data-i18n-title="angklung.control-toggle" aria-expanded="false" aria-controls="angklung-controls-panel">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+        </svg>
+      </button>
       <button id="sound-toggle" class="icon-btn sound-btn" type="button" aria-label="Music volume" aria-expanded="false" aria-controls="sound-menu" title="Music volume" data-i18n-aria-label="settings.volume" data-i18n-title="settings.volume">
         <svg class="on" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 9v6h4l5 4V5L8 9H4Zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4Zm-2.5-8.8v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6Z"/></svg>
         <svg class="off" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 9v6h4l5 4V5L8 9H4Zm12.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4-2.7-2.7Z" transform="translate(2 0)"/></svg>
@@ -479,6 +542,13 @@
         <span id="physical-port-status" data-i18n="physical.status-idle">Belum terhubung. Klik “Pilih port Arduino”.</span>
       </p>
       <form id="physical-start-form" action="#" method="get" aria-labelledby="physical-calibration-title">
+      <label class="physical-auto-choice" for="physical-auto-play">
+        <input id="physical-auto-play" name="auto-play" type="checkbox" />
+        <span>
+          <strong data-i18n="physical.auto-title">Bermain otomatis</strong>
+          <small data-i18n="physical.auto-help">Wayang layar dan rel bergerak sendiri tanpa kamera. Kosongkan lintasan, awasi permainan, dan pastikan sakelar daya mudah dijangkau.</small>
+        </span>
+      </label>
       <fieldset class="physical-calibration">
         <legend id="physical-calibration-title" data-i18n="physical.calibration-title">Kalibrasi rel</legend>
         <p class="physical-calibration-help" data-i18n="physical.calibration-help">Masukkan nilai steps/mm yang sudah dikalibrasi di wayang_stepper.py. Pastikan kedua kereta di tengah sebelum mulai, dan mintalah orang dewasa mendampingi.</p>
@@ -489,6 +559,14 @@
           <label for="physical-steps-y"><span data-i18n="physical.steps-y">Rel Y · wayang kiri</span>
             <input id="physical-steps-y" name="steps-y" type="number" min="0.01" max="10000" step="any" value="50" required />
           </label>
+        </div>
+        <div class="physical-speed-control">
+          <div class="physical-speed-heading">
+            <label for="physical-speed-setup" data-i18n="physical.speed-label">Kecepatan maksimum rel</label>
+            <output id="physical-speed-setup-value" for="physical-speed-setup">5 mm/s</output>
+          </div>
+          <input id="physical-speed-setup" type="range" min="2" max="15" step="1" value="5" aria-describedby="physical-speed-help" />
+          <small id="physical-speed-help" data-i18n="physical.speed-help">Batas kecepatan rel dalam mm/detik. Mulai dari nilai rendah; firmware tetap membatasi gerak.</small>
         </div>
         <label class="physical-center-confirm">
           <input id="physical-center-confirm" name="center-confirm" type="checkbox" required />
@@ -509,6 +587,16 @@
           <p id="physical-live-state" class="physical-live-state" role="status" aria-live="polite" data-i18n="physical.live-ready">Kamera aktif · tunjukkan gestur</p>
         </div>
         <button id="physical-stop" class="btn physical-stop" type="button" aria-label="Hentikan permainan" data-i18n="physical.stop-short" data-i18n-aria-label="physical.stop">Stop</button>
+      </div>
+      <button id="physical-auto-shortcut" class="btn physical-auto-shortcut" type="button" data-i18n="physical.auto-shortcut" disabled>Mulai bermain otomatis</button>
+      <div class="physical-speed-control physical-speed-live">
+        <div class="physical-speed-heading">
+          <label for="physical-speed-live" data-i18n="physical.speed-label">Kecepatan maksimum rel</label>
+          <output id="physical-speed-live-value" for="physical-speed-live">5 mm/s</output>
+        </div>
+        <input id="physical-speed-live" type="range" min="2" max="15" step="1" value="5" aria-describedby="physical-speed-live-help" />
+        <small id="physical-speed-live-help" data-i18n="physical.speed-live-help">Bisa diubah saat bermain. Nilai baru diterapkan ke Nano saat penggeser dilepas.</small>
+        <small id="physical-speed-status" class="physical-speed-status" role="status" aria-live="polite"></small>
       </div>
       <p id="physical-live-limits" class="physical-live-limits" role="status" aria-live="polite" hidden></p>
       <details id="physical-live-details" class="physical-live-details">
@@ -562,6 +650,6 @@
       </div>
     </section>
 
-    <script type="module" src="main.js?v=20261129-physical-sync"></script>
+    <script type="module" src="main.js?v=20261129-web-music-angklung-initfix"></script>
   </body>
 </html>

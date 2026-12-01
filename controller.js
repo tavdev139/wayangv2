@@ -97,6 +97,7 @@ export class Controller {
     this.pendingDance = [false, false];
     this.demoDance = -1;
     this.demoPaused = false;
+    this.physicalHandRoleMapping = false;
   }
 
   // keyboard / UI trigger for the signature dance
@@ -195,7 +196,9 @@ export class Controller {
       s.lastSeen = ts;
       s.lastTs = ts;
       s.rawPalm = h.palm;
-      if (handedness) s.handedness = handedness;
+      // Handedness can be absent for an individual frame. Do not keep an old
+      // label attached to a newly associated hand in that case.
+      s.handedness = handedness ?? null;
       s.landmarks = lm;
       const f = s.f;
       // which finger sits on the screen-left, with hysteresis so crossings don't swap arms
@@ -261,16 +264,44 @@ export class Controller {
   }
 
   twoPuppetInput(active, view) {
-    const fresh = active.length === 2 && (this.prevCount < 2 || active[0].s.role === active[1].s.role || active.some((a) => a.s.role === null));
-    if (fresh) {
-      // a new pair of hands: the one on the screen-left takes the left puppet
-      const [p, q] = active;
-      const pLeft = p.s.data.palm[0] < q.s.data.palm[0];
-      p.s.role = pLeft ? 0 : 1;
-      q.s.role = pLeft ? 1 : 0;
-    } else if (active.length === 1 && active[0].s.role === null) {
-      const s = active[0].s;
-      s.role = s.data.palm[0] / this.tracker.aspect < 0.5 ? 0 : 1;
+    const roleFromHand = (slot) => {
+      const handedness = slot.handedness?.toLowerCase();
+      if (handedness === 'left') return 0;
+      if (handedness === 'right') return 1;
+      // The landmarks use mirrored selfie coordinates, so this is a useful
+      // fallback when MediaPipe does not return a handedness classification.
+      return slot.data.palm[0] / this.tracker.aspect < 0.5 ? 0 : 1;
+    };
+    if (this.physicalHandRoleMapping) {
+      if (active.length === 1) {
+        // In physical mode, a single visible hand must always drive the
+        // corresponding puppet, regardless of which tracking slot it used.
+        active[0].s.role = roleFromHand(active[0].s);
+      } else if (active.length === 2) {
+        const left = active.find(({ s }) => s.handedness?.toLowerCase() === 'left');
+        const right = active.find(({ s }) => s.handedness?.toLowerCase() === 'right');
+        if (left && right) {
+          left.s.role = 0;
+          right.s.role = 1;
+        } else {
+          const [p, q] = active;
+          const pLeft = p.s.data.palm[0] < q.s.data.palm[0];
+          p.s.role = pLeft ? 0 : 1;
+          q.s.role = pLeft ? 1 : 0;
+        }
+      }
+    } else {
+      const fresh = active.length === 2 && (this.prevCount < 2 || active[0].s.role === active[1].s.role || active.some((a) => a.s.role === null));
+      if (fresh) {
+        // a new pair of hands: the one on the screen-left takes the left puppet
+        const [p, q] = active;
+        const pLeft = p.s.data.palm[0] < q.s.data.palm[0];
+        p.s.role = pLeft ? 0 : 1;
+        q.s.role = pLeft ? 1 : 0;
+      } else if (active.length === 1 && active[0].s.role === null) {
+        const s = active[0].s;
+        s.role = s.data.palm[0] / this.tracker.aspect < 0.5 ? 0 : 1;
+      }
     }
     this.status.mode = active.length ? 'two puppets' : 'no hands';
     const out = [{ active: false, hold: true }, { active: false, hold: true }];

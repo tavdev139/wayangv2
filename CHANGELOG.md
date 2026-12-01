@@ -75,6 +75,32 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
   posisi rel dapat dibuka saat dibutuhkan, sementara tombol Stop tetap terlihat.
 - Dialog persiapan Wayang Fisik diringkas: kartu koneksi lebih pendek, kalibrasi
   lebih padat, dan tombol mulai tetap terjangkau saat konten discroll.
+- Mode **Bermain otomatis** pada Wayang Fisik menjalankan gerak demo tanpa
+  kamera; rel mengikuti posisi wayang layar dan servo bergerak bergantian.
+  Mode manual berbasis kamera tetap menjadi pilihan default.
+- Tombol pintas **Mulai bermain otomatis** kini tersedia di panel saat sesi
+  fisik berlangsung, sehingga mode kamera dapat dialihkan ke demo tanpa
+  menghentikan sesi atau membuka dialog persiapan lagi.
+- Pemetaan tangan fisik kini memakai label tangan kiri/kanan dari MediaPipe,
+  bukan slot pelacakan. Saat satu tangan tertangkap, wayang yang sesuai tetap
+  bergerak meski slot atau posisi tangan berubah; mode kamera/menu lain tetap
+  memakai pemetaan sebelumnya.
+- Penggeser kecepatan maksimum rel (2–15 mm/detik) tersedia sebelum dan saat
+  bermain. Perubahan langsung dikirim sebagai perintah `F` ke Nano; jika
+  firmware menolak kontrol kecepatan, panel memberi tahu dan tidak menganggap
+  nilai baru telah diterapkan.
+- Panel kontrol Wayang Fisik kini tertutup sepenuhnya saat sesi dimulai. Ikon
+  pengaturan berada di toolbar panggung, dekat tombol tangkapan layar dan
+  perekam; klik untuk menampilkan panel. Toolbar tetap terlihat selama sesi
+  fisik, dan panel Wayang Virtual tidak diubah.
+- Board ESP32 Angklung memakai koneksi Web Serial terpisah di panel Wayang
+  Fisik. Status playlist dibaca dari keluaran sketch; kontrol play/stop,
+  lagu berikutnya, ulang playlist, getar, dan putar ulang tersedia tanpa
+  mengirim perintah ke port Nano Wayang.
+- Kontrol Angklung dapat dibuka dari toolbar panggung pada Wayang Virtual
+  maupun Fisik. Tes nada memakai protokol `H<indeks>,<ms>` dari sketch terbaru
+  dan menyediakan indeks 0–10. Iringan sederhana mengikuti ketukan musik web
+  setelah kalibrasi tempo 4 ketukan; ini bukan transkripsi melodi MP3.
 - Gestur di mode fisik benar-benar mengendalikan rel: satu jari menggerakkan
   maju, dua jari mundur; kepalan mengangkat lengan servo dan telapak terbuka
   mengembalikannya. Gerakan wayang di layar kini dipetakan ke rel fisik dengan
@@ -90,6 +116,12 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
   target, dan percobaan ulang tanpa menghentikan sesi.
 - Uji pemetaan gerak layar ke mm: satu jari menghasilkan target maju dan dua
   jari target mundur; target tetap berada dalam batas firmware.
+- Uji target servo mode otomatis bergantian, status mode otomatis, dan pilihan
+  kamera manual tetap menjadi default.
+- Uji penggeser speed: batas aman 2–15 mm/detik, sinkron kedua kontrol, dan
+  perintah feed-rate `F` ke Nano.
+- Simulasikan parser keluaran Angklung: startup, judul lagu, stop, ulang, dan
+  getar.
 - Uji controller tanpa tangan dan dengan landmark palsu: output tetap `hold`;
   uji `Puppet` memastikan badan dan lengan tidak bergeser saat `hold`.
 - Pemeriksaan dasar struktur HTML dan ID duplikat.
