@@ -1470,8 +1470,14 @@ function physicalScreenTarget(axis, puppetPosition) {
     return physicalMotorOrigin[axis];
   }
   const mmPerPixel = 220 / Math.max(1, view.w);
+  // The right puppet is mounted opposite to its screen-space X movement.
+  const direction = axis === 'X' ? -1 : 1;
   return physicalMotorOrigin[axis] +
-    (puppetPosition - physicalScreenOrigin[axis]) * mmPerPixel;
+    direction * (puppetPosition - physicalScreenOrigin[axis]) * mmPerPixel;
+}
+function physicalServoAngle(index, angle) {
+  // S1/S2 belong to the right puppet; mirror its two supported pose angles.
+  return index < 2 ? 25 - angle : angle;
 }
 function updatePhysicalAutoServos() {
   if (!physicalAutoPlayActive) return;
@@ -2037,7 +2043,10 @@ function physicalGestureName(landmarks, aspect = 1) {
   const fingers = [[8, 6], [12, 10], [16, 14], [20, 18]].map(([tip, joint]) => {
     const tipDistance = Math.hypot((landmarks[tip].x - wrist.x) * aspect, landmarks[tip].y - wrist.y);
     const jointDistance = Math.hypot((landmarks[joint].x - wrist.x) * aspect, landmarks[joint].y - wrist.y);
-    return tipDistance > jointDistance * 1.05;
+    return {
+      extended: tipDistance > jointDistance * 1.05,
+      tightlyCurled: tipDistance < jointDistance * 0.92,
+    };
   });
   const thumbTipToIndex = Math.hypot(
     (landmarks[4].x - landmarks[5].x) * aspect,
@@ -2048,11 +2057,13 @@ function physicalGestureName(landmarks, aspect = 1) {
     landmarks[2].y - landmarks[5].y,
   );
   const thumbExtended = thumbTipToIndex > thumbBaseToIndex * 1.15;
-  const count = fingers.filter(Boolean).length;
-  if (count === 0 && !thumbExtended) return 'fist';
+  const count = fingers.filter((finger) => finger.extended).length;
+  // A relaxed or partially curled hand is not enough to actuate the servos:
+  // require every fingertip to be clearly folded toward the palm.
+  if (fingers.every((finger) => finger.tightlyCurled) && !thumbExtended) return 'fist';
   if (count === 4 && thumbExtended) return 'palm';
-  if (count === 1 && fingers[0]) return 'one';
-  if (count === 2 && fingers[0] && fingers[1]) return 'two';
+  if (count === 1 && fingers[0].extended) return 'one';
+  if (count === 2 && fingers[0].extended && fingers[1].extended) return 'two';
   return 'other';
 }
 function physicalGestureLabel(name) {
@@ -2089,13 +2100,14 @@ function updatePhysicalGestureStates() {
       }
       // Require a steadier hold for servo poses so landmark jitter cannot
       // repeatedly toggle the arm targets around an open/closed hand.
-      const requiredFrames = detected === 'fist' || detected === 'palm' ? 6 : 3;
+      const requiredFrames = detected === 'fist' ? 10 : detected === 'palm' ? 6 : 3;
       if (state.count >= requiredFrames && state.active !== detected) {
         state.active = detected;
         const axis = role === 'right' ? 'X' : 'Y';
         if (detected === 'one' || detected === 'two') {
           physicalAxisGesture[axis] = detected;
-          physicalAxisDirection[axis] = detected === 'one' ? 1 : -1;
+          // In this physical rig, one finger means backward and two mean forward.
+          physicalAxisDirection[axis] = detected === 'one' ? -1 : 1;
         } else {
           physicalAxisGesture[axis] = null;
         }
@@ -2207,7 +2219,7 @@ async function physicalHardwareTick() {
     for (let index = 0; index < physicalServoTargets.length; index += 1) {
       if (!physicalSessionActive) return;
       if (physicalServoTargets[index] === physicalServoSent[index]) continue;
-      await physicalCommand(`S${index + 1} ${physicalServoTargets[index]}`);
+      await physicalCommand(`S${index + 1} ${physicalServoAngle(index, physicalServoTargets[index])}`);
       physicalServoSent[index] = physicalServoTargets[index];
     }
 
@@ -2313,7 +2325,12 @@ async function startPhysicalSession() {
       if (!status[`C${axis}`]) await physicalSetupCommand(`C${axis}`);
     }
     physicalFeedRateSupported = await physicalSetupCommand(`F${physicalFeedRate}`);
-    for (const command of ['A50', 'V10', 'T1', 'S1 0', 'S2 0', 'S3 0', 'S4 0']) {
+    for (const command of [
+      'A50', 'V10', 'T1',
+      `S1 ${physicalServoAngle(0, 0)}`,
+      `S2 ${physicalServoAngle(1, 0)}`,
+      'S3 0', 'S4 0',
+    ]) {
       await physicalSetupCommand(command);
     }
     // Confirm the link is still healthy and the carriage did not move while
@@ -2404,7 +2421,9 @@ async function stopPhysicalSession(showSetup = true, sendFinalServos = true) {
     try {
       if (sendFinalServos) {
         await physicalCommand('!');
-        for (let index = 1; index <= 4; index += 1) await physicalCommand(`S${index} 0`);
+        for (let index = 1; index <= 4; index += 1) {
+          await physicalCommand(`S${index} ${physicalServoAngle(index - 1, 0)}`);
+        }
       } else {
         await physicalSerialConnection.writer.write(new TextEncoder().encode('!\n'));
       }
