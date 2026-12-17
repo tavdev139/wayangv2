@@ -266,10 +266,14 @@ export class Controller {
   twoPuppetInput(active, view) {
     const roleFromHand = (slot) => {
       const handedness = slot.handedness?.toLowerCase();
-      if (handedness === 'left') return 0;
-      if (handedness === 'right') return 1;
-      // The landmarks use mirrored selfie coordinates, so this is a useful
-      // fallback when MediaPipe does not return a handedness classification.
+      // The camera frame is passed to MediaPipe unmirrored, while its
+      // handedness labels assume mirrored selfie input. Swap the labels to get
+      // the player's anatomical left/right hand.
+      if (handedness === 'left') return 1;
+      if (handedness === 'right') return 0;
+      // analyze() mirrors the landmarks into selfie coordinates, so smaller
+      // palm x is the player's left hand. Use that when MediaPipe does not
+      // return a handedness classification.
       return slot.data.palm[0] / this.tracker.aspect < 0.5 ? 0 : 1;
     };
     if (this.physicalHandRoleMapping) {
@@ -281,10 +285,13 @@ export class Controller {
         const left = active.find(({ s }) => s.handedness?.toLowerCase() === 'left');
         const right = active.find(({ s }) => s.handedness?.toLowerCase() === 'right');
         if (left && right) {
-          left.s.role = 0;
-          right.s.role = 1;
+          // MediaPipe handedness is inverted for this unmirrored camera input.
+          left.s.role = 1;
+          right.s.role = 0;
         } else {
           const [p, q] = active;
+          // Palm positions are in mirrored selfie coordinates: the smaller x
+          // is the player's left hand, which must drive the left puppet.
           const pLeft = p.s.data.palm[0] < q.s.data.palm[0];
           p.s.role = pLeft ? 0 : 1;
           q.s.role = pLeft ? 1 : 0;

@@ -1,12 +1,12 @@
 import { Renderer, STAGE_W, STAGE_H } from './renderer.js';
-import { Puppet } from './rig.js?v=20261217-physical-natural-rods';
+import { Puppet } from './rig.js?v=20261217-physical-forward-direction-fix';
 import { CHARACTERS, CHARACTER_LIST, CHARACTER_LORE, DEFAULT_CHARACTER, DEFAULT_PAIR, characterTextures } from './characters.js';
-import { HandTracker } from './tracking.js?v=20261129-web-music-angklung-initfix';
-import { Controller } from './controller.js?v=20261129-web-music-angklung-initfix';
+import { HandTracker } from './tracking.js?v=20261217-physical-forward-direction-fix';
+import { Controller } from './controller.js?v=20261217-physical-forward-direction-fix';
 import { BackgroundMusic, BeatClock } from './audio.js';
 import { Affine, clamp, noise1, smoothstep } from './math.js';
 import { STORIES, storyInputs, storySpeakerInputs } from './stories.js';
-import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js?v=20261217-physical-natural-rods';
+import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js?v=20261217-physical-virtual-sync';
 
 const $ = (id) => document.getElementById(id);
 applyTranslations();
@@ -404,7 +404,6 @@ let physicalSessionActive = false;
 let physicalSessionTimer = null;
 let physicalPreviousSource = 'demo';
 let physicalPreviousCharacterMode = 'two';
-let physicalPreviousFingerMode = 'thumb-index';
 let physicalPreviousHandRoleMapping = false;
 let physicalPreviousDemoPaused = false;
 let physicalAutoPlayActive = false;
@@ -419,8 +418,8 @@ const physicalGestureState = {
   right: { candidate: null, count: 0, active: null, lastSeen: 0, servoRaised: false },
 };
 const physicalSlotRoles = [null, null];
-const physicalAxisGesture = { X: null, Y: null };
-const physicalAxisDirection = { X: 1, Y: 1 };
+// The X rail is mechanically reversed relative to screen x; Y follows it.
+const PHYSICAL_SCREEN_TO_MOTOR = { X: -1, Y: 1 };
 const physicalServoTargets = [0, 0, 0, 0];
 // null means "the firmware position is unknown"; the first confirmed servo
 // or palm gesture sends the target even if it is the neutral angle.
@@ -453,10 +452,8 @@ const PHYSICAL_FEED_DEFAULT_MM_S = 5;
 let physicalFeedRate = PHYSICAL_FEED_DEFAULT_MM_S;
 let physicalFeedRateSupported = true;
 const PHYSICAL_SYNC_MAX_STEP_MM = 1.5;
-const PHYSICAL_GESTURE_SPEED_MM_S = 10;
 let physicalScreenOrigin = { X: null, Y: null };
 let physicalMotorOrigin = { X: 0, Y: 0 };
-const physicalGestureOffset = { X: 0, Y: 0 };
 const practiceCoach = $('practice-coach');
 const storyList = $('story-list');
 const storyPlayback = $('story-playback');
@@ -1469,20 +1466,6 @@ function renderPhysicalPositionWarning() {
     }
   }
 }
-function applyPhysicalGestureMovement(inputs, dt) {
-  if (!physicalSessionActive || !Array.isArray(inputs)) return;
-  const mmPerPixel = 220 / Math.max(1, view.w);
-  for (const [axis, puppetIndex] of [['X', 1], ['Y', 0]]) {
-    const input = inputs[puppetIndex];
-    if (!input?.body || input.hold) continue;
-    if (physicalAxisGesture[axis]) {
-      const maxOffset = physicalAxisLimit(axis) / mmPerPixel;
-      const change = physicalAxisDirection[axis] * PHYSICAL_GESTURE_SPEED_MM_S * dt / mmPerPixel;
-      physicalGestureOffset[axis] = clamp(physicalGestureOffset[axis] + change, -maxOffset, maxOffset);
-    }
-    input.body.x += physicalGestureOffset[axis];
-  }
-}
 function activatePhysicalAutoPlay() {
   if (!physicalSessionActive || physicalAutoPlayActive) return;
   // Keep the current physical session and its calibrated screen/rail origin;
@@ -1505,8 +1488,7 @@ function physicalScreenTarget(axis, puppetPosition) {
     return physicalMotorOrigin[axis];
   }
   const mmPerPixel = 220 / Math.max(1, view.w);
-  // The right puppet is mounted opposite to its screen-space X movement.
-  const direction = axis === 'X' ? -1 : 1;
+  const direction = PHYSICAL_SCREEN_TO_MOTOR[axis];
   return physicalMotorOrigin[axis] +
     direction * (puppetPosition - physicalScreenOrigin[axis]) * mmPerPixel;
 }
@@ -2167,6 +2149,8 @@ function updatePhysicalGestureStates() {
     const role = slot.role === 0 || slot.role === 1
       ? (slot.role === 0 ? 'left' : 'right')
       : slot.rawPalm
+        // rawPalm comes from analyze(), which mirrors x into selfie coordinates:
+        // smaller x is the player's left hand.
         ? (slot.rawPalm[0] < tracker.aspect / 2 ? 'left' : 'right')
         : physicalSlotRoles[slotIndex] ?? (slotIndex === 0 ? 'left' : 'right');
     physicalSlotRoles[slotIndex] = role;
@@ -2188,18 +2172,9 @@ function updatePhysicalGestureStates() {
       const requiredFrames = detected === 'fist' ? 6 : detected === 'palm' ? 4 : 3;
       if (state.count >= requiredFrames && state.active !== detected) {
         state.active = detected;
-        const axis = role === 'right' ? 'X' : 'Y';
         const servoPair = role === 'right' ? 0 : 1;
-        if (physicalSessionActive && (detected === 'one' || detected === 'two')) {
-          physicalAxisGesture[axis] = detected;
-          // In this physical rig, one finger means backward and two mean forward.
-          physicalAxisDirection[axis] = detected === 'one' ? -1 : 1;
-        } else {
-          physicalAxisGesture[axis] = null;
-        }
-        // Latch the arm pose on explicit, confirmed gestures only: a fist
-        // raises it, an open palm lowers it. Locomotion
-        // gestures and neutral poses leave the servo exactly where it is.
+        // Hand movement controls the rails; only a fist or open palm changes
+        // the latched servo pose.
         if (detected === 'fist') {
           physicalManualArms = null;
           state.servoRaised = true;
@@ -2228,10 +2203,6 @@ function updatePhysicalGestureStates() {
     state.candidate = null;
     state.count = 0;
     state.active = null;
-    // Keep the latched arm pose and its servo target. Losing sight of a hand
-    // must not make the arms move; only a confirmed palm gesture or ending
-    // the session lowers them.
-    physicalAxisGesture[role === 'right' ? 'X' : 'Y'] = null;
   }
 
   // Show what the camera currently sees (the candidate) so the player gets
@@ -2395,7 +2366,6 @@ async function startPhysicalSession() {
   physicalReturnToStart = !intro.classList.contains('gone');
   physicalPreviousSource = controller.source;
   physicalPreviousCharacterMode = controller.settings.characters;
-  physicalPreviousFingerMode = controller.settings.fingers;
   physicalPreviousHandRoleMapping = controller.physicalHandRoleMapping;
   physicalPreviousDemoPaused = controller.demoPaused;
 
@@ -2405,11 +2375,11 @@ async function startPhysicalSession() {
     if (!autoPlay && !(await startCamera(true))) throw new Error('camera');
     physicalAutoPlayActive = false;
     controller.settings.characters = 'two';
-    // Physical play uses index + middle finger as its arm rods. Keep the
-    // user's configured pair untouched for every other mode and restore it
-    // when this physical session ends.
-    controller.settings.fingers = 'index-middle';
-    controller.physicalHandRoleMapping = true;
+    // Keep the virtual mode's hand-to-puppet assignment and finger bindings;
+    // only force two characters because the physical rig has two rails.
+    controller.physicalHandRoleMapping = false;
+    for (const slot of controller.slots) slot.role = null;
+    controller.prevCount = 0;
     applyFacing();
 
     resetPhysicalLimits();
@@ -2457,12 +2427,6 @@ async function startPhysicalSession() {
     physicalGestureState.right = { candidate: null, count: 0, active: null, lastSeen: 0, servoRaised: false };
     renderPhysicalServoStates();
     physicalSlotRoles.fill(null);
-    physicalAxisGesture.X = null;
-    physicalAxisGesture.Y = null;
-    physicalAxisDirection.X = 1;
-    physicalAxisDirection.Y = 1;
-    physicalGestureOffset.X = 0;
-    physicalGestureOffset.Y = 0;
     physicalLastStatus = readyStatus;
     physicalStatusFailures = 0;
     physicalPositionWarning = null;
@@ -2494,7 +2458,6 @@ async function startPhysicalSession() {
       $('physical-port-status').textContent += ` (${error?.message || 'unknown serial error'})`;
     }
     controller.settings.characters = physicalPreviousCharacterMode;
-    controller.settings.fingers = physicalPreviousFingerMode;
     controller.physicalHandRoleMapping = physicalPreviousHandRoleMapping;
     applyFacing();
     controller.source = physicalPreviousSource;
@@ -2546,7 +2509,6 @@ async function stopPhysicalSession(showSetup = true, sendFinalServos = true) {
   renderPhysicalServoStates();
   controller.source = physicalPreviousSource;
   controller.settings.characters = physicalPreviousCharacterMode;
-  controller.settings.fingers = physicalPreviousFingerMode;
   controller.physicalHandRoleMapping = physicalPreviousHandRoleMapping;
   controller.demoPaused = physicalPreviousDemoPaused;
   applyFacing();
@@ -3810,7 +3772,6 @@ function tick(nowMs) {
         });
       }
     }
-    applyPhysicalGestureMovement(inputs, dt);
   }
   for (let index = 0; index < keyboardDanceQueue.length; index += 1) {
     if (!keyboardDanceQueue[index]) continue;

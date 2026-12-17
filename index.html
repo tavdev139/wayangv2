@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=20261217-physical-natural-rods" />
+    <link rel="stylesheet" href="styles.css?v=20261217-physical-forward-direction-fix" />
   </head>
   <body>
     <canvas id="stage" aria-label="Panggung wayang kulit" data-i18n-aria-label="stage.label"></canvas>
@@ -610,7 +610,7 @@
           <p><span data-i18n="physical.left-hand">Tangan kiri · Rel Y</span><strong id="physical-left-gesture">—</strong><small id="physical-position-y">Y 0 mm</small><small id="physical-left-servo" data-i18n="physical.arm-down">Lengan turun</small></p>
           <p><span data-i18n="physical.right-hand">Tangan kanan · Rel X</span><strong id="physical-right-gesture">—</strong><small id="physical-position-x">X 0 mm</small><small id="physical-right-servo" data-i18n="physical.arm-down">Lengan turun</small></p>
         </div>
-        <p class="physical-live-hint" data-i18n="physical.gesture-help">Lengan wayang layar mengikuti tongkat tangan seperti Wayang Virtual. Kepalan: servo fisik naik · telapak terbuka: servo fisik turun · 1 jari: mundur · 2 jari: maju.</p>
+        <p class="physical-live-hint" data-i18n="physical.gesture-help">Gerakkan telapak ke kanan atau kiri seperti di Wayang Virtual; wayang layar dan rel fisik mengikuti arah yang sama. Tidak perlu gestur telunjuk. Kepalan: servo fisik naik · telapak terbuka: servo fisik turun.</p>
       </details>
     </aside>
 
@@ -655,6 +655,6 @@
       </div>
     </section>
 
-    <script type="module" src="main.js?v=20261217-physical-natural-rods"></script>
+    <script type="module" src="main.js?v=20261217-physical-virtual-handmap-sync"></script>
   </body>
 </html>

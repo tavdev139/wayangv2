@@ -79,8 +79,8 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
 - Lengan/badan wayang diam di posisi terakhir ketika tidak ada tangan yang
   terdeteksi. Perintah gerak rel tidak dikirim tanpa setidaknya satu tangan
   terlacak; deteksi MediaPipe difilter berdasarkan confidence dan bentuk tangan.
-- Mode bermain fisik menggunakan telunjuk + jari tengah untuk tongkat lengan.
-  Pengaturan jari untuk kamera/menu lain disimpan dan dipulihkan setelah sesi.
+- Mode bermain fisik memakai penugasan tangan dan pasangan jari Wayang Virtual;
+  mode fisik tetap mengaktifkan dua tokoh untuk mengendalikan dua rel.
 - Panel bermain fisik dipadatkan di bawah kontrol panggung; petunjuk gestur dan
   posisi rel dapat dibuka saat dibutuhkan, sementara tombol Stop tetap terlihat.
 - Dialog persiapan Wayang Fisik diringkas: kartu koneksi lebih pendek, kalibrasi
@@ -111,9 +111,9 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
   maupun Fisik. Tes nada memakai protokol `H<indeks>,<ms>` dari sketch terbaru
   dan menyediakan indeks 0–10. Iringan sederhana mengikuti ketukan musik web
   setelah kalibrasi tempo 4 ketukan; ini bukan transkripsi melodi MP3.
-- Gestur Wayang Fisik: satu jari mundur dan dua jari maju; kepalan mengangkat
-  lengan servo, telapak terbuka menurunkannya. Gerak wayang layar dipetakan ke
-  rel fisik dengan langkah kecil agar keduanya tetap sinkron.
+- Gerak Wayang Fisik mengikuti pergeseran tangan mendatar: gerakkan tangan ke
+  kanan/kiri untuk menggerakkan wayang ke arah yang sama, tanpa gestur telunjuk.
+  Kepalan mengangkat lengan servo dan telapak terbuka menurunkannya.
 - Deteksi servo memakai rasio 2D untuk kelurusan jari dan toleransi tekukan
   telunjuk dari beberapa arah. Status gestur kiri/kanan tampil di kepala panel.
 - Tombol **Angkat kedua lengan** dan **Turunkan kedua lengan** ditambahkan di
@@ -127,6 +127,16 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
   Virtual. Gestur kepalan/telapak hanya mengatur servo fisik; pose lengan layar
   tidak lagi dipaksa ke target statis yang membuat gerak tampak kaku atau
   tertekuk.
+- Pemetaan tangan di mode fisik dikoreksi: label handedness MediaPipe dibalik
+  karena frame kamera dikirim tanpa mirror padahal model mengasumsikan input
+  selfie-mirror. Dengan begitu tangan kanan mengendalikan wayang/servo kanan
+  (S1/S2) dan tangan kiri mengendalikan wayang/servo kiri (S3/S4). Fallback
+  posisi telapak tetap memakai koordinat selfie hasil `analyze()` (x sudah
+  dicerminkan), sehingga tangan kiri tetap memilih wayang kiri.
+- Kendali fisik memakai input telapak, pemetaan tangan, dan pasangan jari yang
+  sama dengan Wayang Virtual, tanpa filter arah khusus atau pose satu/dua jari.
+  Target rel mengikuti posisi wayang layar; pemetaan motor `X: -1` dan `Y: +1`
+  membuat gerakan telapak ke kiri menggerakkan kedua rel maju pada rig yang diuji.
 - Petunjuk gestur servo selalu terlihat di panel Wayang Fisik, tidak lagi hanya
   di dalam bagian "Gestur dan posisi" yang terlipat.
 
@@ -136,16 +146,25 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
 - Uji parser status dengan contoh balasan `ST X=.. Y=.. S=.. SY=..` dan format
   `SX=.. SY=..`, termasuk nilai kalibrasi yang hilang.
 - Uji alur sesi fisik dengan port serial tiruan dan landmark tangan sintetis:
-  gestur kepalan mengubah status menjadi "Lengan naik" dan mengirim
+  gestur kepalan mengubah status servo menjadi "Servo naik" dan mengirim
   perintah servo; telapak mengirim perintah turun. Tombol manual juga diuji:
-  "Turunkan kedua lengan" mengirim `S1 0`/`S2 0`/`S3 0`/`S4 0`, dan "Angkat
-  kedua lengan" mengirim target ke kedua pasang servo. Ini bukan pengujian hardware.
+  "Turunkan kedua lengan" mengirim `S1 25`/`S2 25`/`S3 0`/`S4 0`, dan "Angkat
+  kedua lengan" mengirim target naik ke kedua pasang servo. Ini bukan pengujian
+  hardware.
+- Uji pemetaan tangan mode fisik dengan label MediaPipe dan koordinat selfie
+  sintetis: label `Left` (tangan kanan pengguna pada frame kamera tanpa mirror)
+  memilih wayang/servo kanan dan mengirim `S1`/`S2`; label `Right` memilih
+  wayang/servo kiri dan mengirim `S3`/`S4`. Fallback posisi telapak saat label
+  tidak tersedia juga diuji, termasuk saat hanya satu tangan tampak. Ini bukan
+  pengujian hardware.
 - Uji klasifikasi kepalan, satu jari, dua jari, telapak, dan pose lain
   dari landmark sintetis.
 - Uji pembacaan batas dari balasan `ERR batas X maksimal 10.0`, pembatasan
   target, dan percobaan ulang tanpa menghentikan sesi.
-- Uji pemetaan gerak layar ke mm: satu jari menghasilkan target maju dan dua
-  jari target mundur; target tetap berada dalam batas firmware.
+- Uji input telapak yang dipakai bersama Wayang Virtual: pergeseran tangan ke
+  kanan/kiri mengubah posisi wayang layar, dan target rel X/Y mengikuti posisi
+  layar dengan tanda motor `X: -1` dan `Y: +1`. Gestur telunjuk tidak menjadi
+  syarat gerak dan target tetap dibatasi firmware. Ini bukan pengujian hardware.
 - Uji target servo mode otomatis bergantian, status mode otomatis, dan pilihan
   kamera manual tetap menjadi default.
 - Uji penggeser speed: batas aman 2–15 mm/detik, sinkron kedua kontrol, dan
