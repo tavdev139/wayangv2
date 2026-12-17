@@ -1,12 +1,12 @@
 import { Renderer, STAGE_W, STAGE_H } from './renderer.js';
-import { Puppet } from './rig.js?v=20261201-webcam-keyboard-dance';
+import { Puppet } from './rig.js?v=20261217-physical-natural-rods';
 import { CHARACTERS, CHARACTER_LIST, CHARACTER_LORE, DEFAULT_CHARACTER, DEFAULT_PAIR, characterTextures } from './characters.js';
 import { HandTracker } from './tracking.js?v=20261129-web-music-angklung-initfix';
 import { Controller } from './controller.js?v=20261129-web-music-angklung-initfix';
 import { BackgroundMusic, BeatClock } from './audio.js';
 import { Affine, clamp, noise1, smoothstep } from './math.js';
 import { STORIES, storyInputs, storySpeakerInputs } from './stories.js';
-import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js?v=20261129-web-music-angklung-initfix';
+import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js?v=20261217-physical-natural-rods';
 
 const $ = (id) => document.getElementById(id);
 applyTranslations();
@@ -415,18 +415,38 @@ let physicalStatusFailures = 0;
 let physicalPositionWarning = null;
 let physicalPositionHalted = false;
 const physicalGestureState = {
-  left: { candidate: null, count: 0, active: null, lastSeen: 0, pose: null },
-  right: { candidate: null, count: 0, active: null, lastSeen: 0, pose: null },
+  left: { candidate: null, count: 0, active: null, lastSeen: 0, servoRaised: false },
+  right: { candidate: null, count: 0, active: null, lastSeen: 0, servoRaised: false },
 };
 const physicalSlotRoles = [null, null];
 const physicalAxisGesture = { X: null, Y: null };
 const physicalAxisDirection = { X: 1, Y: 1 };
 const physicalServoTargets = [0, 0, 0, 0];
-const physicalServoSent = [0, 0, 0, 0];
+// null means "the firmware position is unknown"; the first confirmed servo
+// or palm gesture sends the target even if it is the neutral angle.
+const physicalServoSent = [null, null, null, null];
+// One flag per servo pair (0 = right puppet S1/S2, 1 = left puppet S3/S4).
+// A pair stays untouched until its own hand confirms a servo or palm gesture.
+const physicalServoPairSeen = [false, false];
+// Manual arm test from the live panel. null = gestures control the arms;
+// true/false = hold both virtual and physical arms in that pose until the
+// player shows a confirmed servo or palm gesture.
+let physicalManualArms = null;
 const keyboardDanceQueue = [false, false];
 const PHYSICAL_WEB_LIMIT_MM = 110;
 const PHYSICAL_LIMIT_MARGIN_MM = 0.1;
 const physicalFirmwareLimits = { X: null, Y: null };
+const PHYSICAL_SERVO_UP = 25;
+// Wire angles for a lowered and a raised arm, per servo. The right puppet's
+// S1/S2 are mounted in reverse, so their endpoints are swapped.
+const PHYSICAL_SERVO_DOWN_ANGLE = [
+  PHYSICAL_SERVO_UP, PHYSICAL_SERVO_UP, 0, 0,
+];
+const PHYSICAL_SERVO_UP_ANGLE = [
+  0, 0, PHYSICAL_SERVO_UP, PHYSICAL_SERVO_UP,
+];
+// If the right arms rest raised instead of lowered, swap the first two
+// entries of both arrays (the S1/S2 mounting is the only variable).
 const PHYSICAL_FEED_MIN_MM_S = 2;
 const PHYSICAL_FEED_MAX_MM_S = 15;
 const PHYSICAL_FEED_DEFAULT_MM_S = 5;
@@ -1432,8 +1452,21 @@ function renderPhysicalPositionWarning() {
   } else if (physicalAutoPlayActive) {
     state.textContent = t('physical.live-auto');
   } else {
-    const handVisible = physicalGestureState.left.active !== null || physicalGestureState.right.active !== null;
-    state.textContent = t(handVisible ? 'physical.live-ready' : 'physical.live-no-hands');
+    const left = physicalGestureState.left.candidate;
+    const right = physicalGestureState.right.candidate;
+    if (left || right) {
+      // Keep the recognised gesture visible even when the details section is
+      // collapsed; this is the quickest way to tell detection from servo/rig
+      // problems on a real camera.
+      state.textContent = t('physical.live-gestures', {
+        left: physicalGestureLabel(left),
+        right: physicalGestureLabel(right),
+      });
+    } else {
+      const handVisible = physicalGestureState.left.active !== null
+        || physicalGestureState.right.active !== null;
+      state.textContent = t(handVisible ? 'physical.live-ready' : 'physical.live-no-hands');
+    }
   }
 }
 function applyPhysicalGestureMovement(inputs, dt) {
@@ -1455,8 +1488,10 @@ function activatePhysicalAutoPlay() {
   // Keep the current physical session and its calibrated screen/rail origin;
   // only change the virtual movement source to the existing demo choreography.
   physicalAutoPlayActive = true;
+  physicalManualArms = null;
   controller.source = 'demo';
   controller.demoPaused = false;
+  renderPhysicalServoStates();
   renderPhysicalPositionWarning();
 }
 function setPhysicalControlsOpen(open) {
@@ -1476,8 +1511,13 @@ function physicalScreenTarget(axis, puppetPosition) {
     direction * (puppetPosition - physicalScreenOrigin[axis]) * mmPerPixel;
 }
 function physicalServoAngle(index, angle) {
-  // S1/S2 belong to the right puppet; mirror its two supported pose angles.
-  return index < 2 ? 25 - angle : angle;
+  // Convert the logical 0..PHYSICAL_SERVO_UP pose into the wire angle for
+  // this servo. Keeping both endpoints explicit makes the reversed right
+  // servos easy to correct without touching the gesture logic.
+  const pose = clamp(angle / PHYSICAL_SERVO_UP, 0, 1);
+  const down = PHYSICAL_SERVO_DOWN_ANGLE[index] ?? 0;
+  const up = PHYSICAL_SERVO_UP_ANGLE[index] ?? PHYSICAL_SERVO_UP;
+  return Math.round(down + pose * (up - down));
 }
 function updatePhysicalAutoServos() {
   if (!physicalAutoPlayActive) return;
@@ -1487,8 +1527,8 @@ function updatePhysicalAutoServos() {
   for (let puppet = 0; puppet < 2; puppet += 1) {
     const firstServo = puppet === 0 ? 2 : 0;
     const raised = (phase + puppet) % 2 === 0;
-    physicalServoTargets[firstServo] = raised ? 25 : 0;
-    physicalServoTargets[firstServo + 1] = raised ? 0 : 25;
+    physicalServoTargets[firstServo] = raised ? PHYSICAL_SERVO_UP : 0;
+    physicalServoTargets[firstServo + 1] = raised ? 0 : PHYSICAL_SERVO_UP;
   }
 }
 function resetPhysicalLimits() {
@@ -2039,29 +2079,37 @@ async function disconnectPhysicalPort(showStatus = true) {
 }
 function physicalGestureName(landmarks, aspect = 1) {
   if (!landmarks || landmarks.length < 21) return null;
-  const wrist = landmarks[0];
-  const fingers = [[8, 6], [12, 10], [16, 14], [20, 18]].map(([tip, joint]) => {
-    const tipDistance = Math.hypot((landmarks[tip].x - wrist.x) * aspect, landmarks[tip].y - wrist.y);
-    const jointDistance = Math.hypot((landmarks[joint].x - wrist.x) * aspect, landmarks[joint].y - wrist.y);
+  // Include MediaPipe z so finger reach remains useful when a hand tilts
+  // toward the camera.
+  const point = (index) => {
+    const p = landmarks[index];
+    return { x: p.x * aspect, y: p.y, z: (p.z ?? 0) * aspect };
+  };
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  // Measure each finger against the palm centre instead of the wrist. The
+  // palm centre moves much less when fingers curl or the hand rotates.
+  const palm = [0, 5, 9, 13, 17].reduce(
+    (acc, index) => {
+      const p = point(index);
+      return { x: acc.x + p.x / 5, y: acc.y + p.y / 5, z: acc.z + p.z / 5 };
+    },
+    { x: 0, y: 0, z: 0 },
+  );
+  const reach = ([, pip, , tip]) =>
+    distance(point(tip), palm) / Math.max(distance(point(pip), palm), 1e-6);
+  const joints = [[5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
+  const fingers = joints.map((ids) => {
+    const ratio = reach(ids);
     return {
-      extended: tipDistance > jointDistance * 1.05,
-      tightlyCurled: tipDistance < jointDistance * 0.92,
+      ratio,
+      extended: ratio > 1.15,
     };
   });
-  const thumbTipToIndex = Math.hypot(
-    (landmarks[4].x - landmarks[5].x) * aspect,
-    landmarks[4].y - landmarks[5].y,
-  );
-  const thumbBaseToIndex = Math.hypot(
-    (landmarks[2].x - landmarks[5].x) * aspect,
-    landmarks[2].y - landmarks[5].y,
-  );
-  const thumbExtended = thumbTipToIndex > thumbBaseToIndex * 1.15;
   const count = fingers.filter((finger) => finger.extended).length;
-  // A relaxed or partially curled hand is not enough to actuate the servos:
-  // require every fingertip to be clearly folded toward the palm.
-  if (fingers.every((finger) => finger.tightlyCurled) && !thumbExtended) return 'fist';
-  if (count === 4 && thumbExtended) return 'palm';
+  // Return to the original physical servo gesture: a closed fist raises the
+  // arms, while an open palm lowers them.
+  if (count === 0) return 'fist';
+  if (count === 4) return 'palm';
   if (count === 1 && fingers[0].extended) return 'one';
   if (count === 2 && fingers[0].extended && fingers[1].extended) return 'two';
   return 'other';
@@ -2076,74 +2124,122 @@ function physicalGestureLabel(name) {
   };
   return t(name ? keys[name] : 'physical.gesture-missing');
 }
+function renderPhysicalServoStates() {
+  const left = $('physical-left-servo');
+  const right = $('physical-right-servo');
+  if (!left || !right) return;
+  const automatic = physicalAutoPlayActive;
+  const leftText = t(automatic
+    ? 'physical.arm-auto'
+    : physicalGestureState.left.servoRaised ? 'physical.arm-up' : 'physical.arm-down');
+  const rightText = t(automatic
+    ? 'physical.arm-auto'
+    : physicalGestureState.right.servoRaised ? 'physical.arm-up' : 'physical.arm-down');
+  if (left.textContent !== leftText) left.textContent = leftText;
+  if (right.textContent !== rightText) right.textContent = rightText;
+  for (const id of ['physical-arms-up', 'physical-arms-down']) {
+    const button = $(id);
+    if (button) button.disabled = automatic;
+  }
+}
+function setPhysicalManualArms(raised) {
+  physicalManualArms = raised;
+  for (const [role, pair] of [['right', 0], ['left', 1]]) {
+    physicalGestureState[role].servoRaised = raised;
+    physicalServoPairSeen[pair] = true;
+    const target = raised ? PHYSICAL_SERVO_UP : 0;
+    physicalServoTargets[pair * 2] = target;
+    physicalServoTargets[pair * 2 + 1] = target;
+  }
+  renderPhysicalServoStates();
+}
 function updatePhysicalGestureStates() {
   const now = performance.now();
   const timestamp = tracker.lastTs;
   const isNewFrame = timestamp !== updatePhysicalGestureStates.lastFrame;
   if (isNewFrame) updatePhysicalGestureStates.lastFrame = timestamp;
 
+  const visibleRoles = new Set();
   controller.slots.forEach((slot, slotIndex) => {
+    const visible = slot.active && slot.landmarks && now - slot.lastSeen <= 400;
+    if (!visible) return;
+
     const role = slot.role === 0 || slot.role === 1
       ? (slot.role === 0 ? 'left' : 'right')
       : slot.rawPalm
         ? (slot.rawPalm[0] < tracker.aspect / 2 ? 'left' : 'right')
-        : physicalSlotRoles[slotIndex] ?? 'right';
+        : physicalSlotRoles[slotIndex] ?? (slotIndex === 0 ? 'left' : 'right');
     physicalSlotRoles[slotIndex] = role;
+    // If two tracking slots briefly resolve to the same hand role, keep the
+    // first one; letting the duplicate run would reset the real hand's pose.
+    if (visibleRoles.has(role)) return;
+    visibleRoles.add(role);
     const state = physicalGestureState[role];
-    const visible = slot.active && slot.landmarks && now - slot.lastSeen <= 400;
-    const detected = visible ? physicalGestureName(slot.landmarks, tracker.aspect) : null;
+    const detected = physicalGestureName(slot.landmarks, tracker.aspect);
     if (isNewFrame) {
       if (detected === state.candidate) state.count += 1;
       else {
         state.candidate = detected;
         state.count = 1;
       }
-      // Require a steadier hold for servo poses so landmark jitter cannot
-      // repeatedly toggle the arm targets around an open/closed hand.
-      const requiredFrames = detected === 'fist' ? 10 : detected === 'palm' ? 6 : 3;
+      // Require a short steady hold so landmark jitter cannot repeatedly
+      // toggle the arm targets, but keep it short enough that the arm reacts
+      // while the gesture is still being held.
+      const requiredFrames = detected === 'fist' ? 6 : detected === 'palm' ? 4 : 3;
       if (state.count >= requiredFrames && state.active !== detected) {
         state.active = detected;
         const axis = role === 'right' ? 'X' : 'Y';
-        if (detected === 'one' || detected === 'two') {
+        const servoPair = role === 'right' ? 0 : 1;
+        if (physicalSessionActive && (detected === 'one' || detected === 'two')) {
           physicalAxisGesture[axis] = detected;
           // In this physical rig, one finger means backward and two mean forward.
           physicalAxisDirection[axis] = detected === 'one' ? -1 : 1;
         } else {
           physicalAxisGesture[axis] = null;
         }
-        if (detected === 'fist' || detected === 'palm') {
-          state.pose = detected;
-          const angle = detected === 'fist' ? 25 : 0;
-          const firstServo = role === 'right' ? 0 : 2;
-          physicalServoTargets[firstServo] = angle;
-          physicalServoTargets[firstServo + 1] = angle;
-        } else if (state.pose) {
-          state.pose = null;
-          const firstServo = role === 'right' ? 0 : 2;
-          physicalServoTargets[firstServo] = 0;
-          physicalServoTargets[firstServo + 1] = 0;
+        // Latch the arm pose on explicit, confirmed gestures only: a fist
+        // raises it, an open palm lowers it. Locomotion
+        // gestures and neutral poses leave the servo exactly where it is.
+        if (detected === 'fist') {
+          physicalManualArms = null;
+          state.servoRaised = true;
+          physicalServoPairSeen[servoPair] = true;
+        } else if (detected === 'palm') {
+          physicalManualArms = null;
+          state.servoRaised = false;
+          physicalServoPairSeen[servoPair] = true;
         }
       }
     }
-    if (!visible && now - state.lastSeen > 400) {
-      state.candidate = null;
-      state.count = 0;
-      if (state.active !== null) {
-        state.active = null;
-        state.pose = null;
-        const axis = role === 'right' ? 'X' : 'Y';
-        physicalAxisGesture[axis] = null;
-        const firstServo = role === 'right' ? 0 : 2;
-        physicalServoTargets[firstServo] = 0;
-        physicalServoTargets[firstServo + 1] = 0;
-      }
-    } else if (visible) {
-      state.lastSeen = now;
-    }
+    const firstServo = role === 'right' ? 0 : 2;
+    const servoTarget = state.servoRaised ? PHYSICAL_SERVO_UP : 0;
+    physicalServoTargets[firstServo] = servoTarget;
+    physicalServoTargets[firstServo + 1] = servoTarget;
+    state.lastSeen = now;
   });
+  // Do not let an inactive tracking slot overwrite the gesture state of the
+  // other slot if both temporarily resolve to the same hand role.
+  for (const role of ['left', 'right']) {
+    if (visibleRoles.has(role)) continue;
+    const state = physicalGestureState[role];
+    // Keep the previous gesture for a short grace period so a single missed
+    // tracking frame does not blank the label or interrupt rail movement.
+    if (now - state.lastSeen <= 400) continue;
+    state.candidate = null;
+    state.count = 0;
+    state.active = null;
+    // Keep the latched arm pose and its servo target. Losing sight of a hand
+    // must not make the arms move; only a confirmed palm gesture or ending
+    // the session lowers them.
+    physicalAxisGesture[role === 'right' ? 'X' : 'Y'] = null;
+  }
 
-  $('physical-left-gesture').textContent = physicalGestureLabel(physicalGestureState.left.active);
-  $('physical-right-gesture').textContent = physicalGestureLabel(physicalGestureState.right.active);
+  // Show what the camera currently sees (the candidate) so the player gets
+  // feedback while a gesture is still being confirmed. The latched arm state
+  // is displayed separately next to it.
+  $('physical-left-gesture').textContent = physicalGestureLabel(physicalGestureState.left.candidate);
+  $('physical-right-gesture').textContent = physicalGestureLabel(physicalGestureState.right.candidate);
+  renderPhysicalServoStates();
   renderPhysicalPositionWarning();
 }
 function renderPhysicalPositions() {
@@ -2214,10 +2310,13 @@ async function physicalHardwareTick() {
     // demo choreography as the virtual puppet's source of motion instead.
     const movementEnabled = physicalAutoPlayActive || controller.status.hands > 0;
     if (physicalAutoPlayActive) updatePhysicalAutoServos();
-    else if (!movementEnabled) physicalServoTargets.fill(0);
 
+    // Do not touch a servo pair merely because a session started. In manual
+    // play its first command waits for a confirmed servo/palm gesture from the
+    // matching hand; auto play drives both pairs from its choreography.
     for (let index = 0; index < physicalServoTargets.length; index += 1) {
       if (!physicalSessionActive) return;
+      if (!physicalAutoPlayActive && !physicalServoPairSeen[Math.floor(index / 2)]) continue;
       if (physicalServoTargets[index] === physicalServoSent[index]) continue;
       await physicalCommand(`S${index + 1} ${physicalServoAngle(index, physicalServoTargets[index])}`);
       physicalServoSent[index] = physicalServoTargets[index];
@@ -2285,6 +2384,11 @@ async function startPhysicalSession() {
   const startButton = $('physical-start');
   startButton.disabled = true;
   setPhysicalPortStatus('physical.status-starting');
+  // Physical play owns the stage and camera. If a story is still running
+  // (the app menu stays reachable during a story), story input would otherwise
+  // keep overriding the physical gesture mapping, so the virtual arms would
+  // never react. End the story first.
+  if (storyState) stopStory(false);
   const autoPlay = $('physical-auto-play').checked;
   syncPhysicalSpeedControls($('physical-speed-setup').value);
   physicalFeedRateSupported = true;
@@ -2325,12 +2429,11 @@ async function startPhysicalSession() {
       if (!status[`C${axis}`]) await physicalSetupCommand(`C${axis}`);
     }
     physicalFeedRateSupported = await physicalSetupCommand(`F${physicalFeedRate}`);
-    for (const command of [
-      'A50', 'V10', 'T1',
-      `S1 ${physicalServoAngle(0, 0)}`,
-      `S2 ${physicalServoAngle(1, 0)}`,
-      'S3 0', 'S4 0',
-    ]) {
+    // T0 disables the firmware's automatic "hands follow the rail" mode;
+    // without it the servos move every time the rail moves, even with no
+    // gesture. No S command is sent here: the arms are driven only after the
+    // dedicated bent-index or palm gesture is confirmed.
+    for (const command of ['A50', 'V10', 'T0']) {
       await physicalSetupCommand(command);
     }
     // Confirm the link is still healthy and the carriage did not move while
@@ -2347,9 +2450,12 @@ async function startPhysicalSession() {
       showChromeForActivity();
     }
     physicalServoTargets.fill(0);
-    physicalServoSent.fill(0);
-    physicalGestureState.left = { candidate: null, count: 0, active: null, lastSeen: 0, pose: null };
-    physicalGestureState.right = { candidate: null, count: 0, active: null, lastSeen: 0, pose: null };
+    physicalServoSent.fill(null);
+    physicalServoPairSeen.fill(false);
+    physicalManualArms = null;
+    physicalGestureState.left = { candidate: null, count: 0, active: null, lastSeen: 0, servoRaised: false };
+    physicalGestureState.right = { candidate: null, count: 0, active: null, lastSeen: 0, servoRaised: false };
+    renderPhysicalServoStates();
     physicalSlotRoles.fill(null);
     physicalAxisGesture.X = null;
     physicalAxisGesture.Y = null;
@@ -2432,7 +2538,12 @@ async function stopPhysicalSession(showSetup = true, sendFinalServos = true) {
     }
   }
   physicalServoTargets.fill(0);
-  physicalServoSent.fill(0);
+  physicalServoSent.fill(null);
+  physicalServoPairSeen.fill(false);
+  physicalManualArms = null;
+  physicalGestureState.left.servoRaised = false;
+  physicalGestureState.right.servoRaised = false;
+  renderPhysicalServoStates();
   controller.source = physicalPreviousSource;
   controller.settings.characters = physicalPreviousCharacterMode;
   controller.settings.fingers = physicalPreviousFingerMode;
@@ -2552,6 +2663,14 @@ $('physical-controls-toggle').addEventListener('click', () => {
 });
 $('physical-auto-shortcut').addEventListener('click', activatePhysicalAutoPlay);
 $('physical-stop').addEventListener('click', () => stopPhysicalSession(true));
+$('physical-arms-up').addEventListener('click', () => {
+  if (!physicalSessionActive || physicalAutoPlayActive) return;
+  setPhysicalManualArms(true);
+});
+$('physical-arms-down').addEventListener('click', () => {
+  if (!physicalSessionActive || physicalAutoPlayActive) return;
+  setPhysicalManualArms(false);
+});
 $('physical-speed-setup').addEventListener('input', (event) => syncPhysicalSpeedControls(event.currentTarget.value));
 $('physical-speed-live').addEventListener('input', (event) => syncPhysicalSpeedControls(event.currentTarget.value));
 $('physical-speed-setup').addEventListener('change', applyPhysicalSpeed);
@@ -2705,6 +2824,7 @@ languageMenu.querySelectorAll('[data-language]').forEach((option) => {
   option.addEventListener('click', () => {
     setLanguage(option.dataset.language);
     renderPhysicalPortStatus();
+    renderPhysicalServoStates();
     languageMenu.hidden = true;
     languageToggle.setAttribute('aria-expanded', 'false');
     languageToggle.focus();
@@ -2883,6 +3003,9 @@ music.el.addEventListener('seeking', () => {
 });
 window.wayang.music = music;
 window.wayang.beatClock = beatClock;
+// Devtools helpers for tuning the physical-mode hand gestures.
+window.wayang.physicalGestureName = physicalGestureName;
+window.wayang.physicalGestureState = physicalGestureState;
 const musicInput = $('opt-music');
 for (const track of MUSIC_TRACKS) musicInput.add(new Option(t(track.label), track.id));
 musicInput.value = MUSIC_TRACKS[0].id;
@@ -3673,9 +3796,18 @@ function tick(nowMs) {
             .map(({ s }) => s.role)
             .filter((role) => role === 0 || role === 1),
         );
-        inputs = inputs.map((input, index) =>
-          activeRoles.has(index) ? input : { active: false, hold: true },
-        );
+        inputs = inputs.map((input, index) => {
+          const active = activeRoles.has(index);
+          // Keep the body still when its hand is not tracked. When it is
+          // tracked, preserve the same hand-to-arm-rod input as Virtual mode;
+          // servo gestures control the hardware without replacing this pose.
+          return {
+            ...input,
+            active,
+            hold: !active,
+            body: input.body ?? { x: puppets[index].pos.x, y: puppets[index].pos.y },
+          };
+        });
       }
     }
     applyPhysicalGestureMovement(inputs, dt);

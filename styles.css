@@ -1638,6 +1638,15 @@ dialog.quiz-dialog::backdrop {
   font-size: 11px;
   line-height: 1.45;
 }
+.physical-manual-arms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.physical-manual-arms .btn {
+  flex: 1 1 140px;
+}
 .physical-live-limits {
   margin: 8px 0 2px;
   color: #e3b54f;

@@ -4,7 +4,7 @@ Catatan perubahan untuk proyek Wayang Kulit Interaktif. Format mengikuti pola
 Keep a Changelog. Belum ada nomor rilis resmi yang ditetapkan, jadi perubahan
 terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
 
-## [Unreleased] - 2026-11-29
+## [Unreleased] - 2026-12-16
 
 ### Ditambahkan
 
@@ -15,10 +15,10 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
   hentikan, serta putuskan koneksi.
 - Panel status langsung untuk gestur tangan dan posisi rel X/Y.
 - Kontrol fisik berbasis kamera: posisi wayang virtual di layar menjadi acuan
-  target rel; kepal dan telapak mengatur pose servo.
+  target rel; gestur telunjuk mengatur pose servo.
 - Gerak manual fisik hanya diterapkan pada wayang yang memiliki tangan pelacak
-  aktif. Deteksi servo membedakan kepalan dari ibu jari terbuka dan memakai
-  konfirmasi gestur lebih stabil untuk mencegah servo bolak-balik.
+  aktif. Servo hanya aktif untuk telunjuk tertekuk dengan tiga jari lain lurus,
+  dengan konfirmasi gestur untuk mencegah servo bolak-balik.
 - Batas target gerak browser ±110 mm dari titik awal, dengan target gerak kecil
   bertahap dan pembaruan status Nano.
 - Pemeriksaan keselamatan kedua menolak setiap perintah `G` di luar ±110 mm dan
@@ -33,6 +33,13 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
 
 ### Diubah
 
+- Gestur satu/dua jari untuk maju/mundur tidak lagi mengendalikan lengan; servo
+  memakai gestur servo telunjuk yang terpisah.
+- Pose lengan wayang virtual mengikuti pose servo yang terkonfirmasi. Sesi
+  manual tidak mengirim perintah servo saat mulai; perintah pertama baru dikirim
+  setelah gestur telunjuk-ditekuk atau telapak terkonfirmasi.
+- Sesi fisik mengirim `T0` agar firmware tidak menggerakkan servo mengikuti rel;
+  lengan hanya digerakkan oleh gestur.
 - Halaman mode fisik kini meminta konfirmasi bahwa rel berada di tengah dan
   kalibrasinya sudah diuji sebelum mengizinkan permainan dimulai.
 - Koneksi serial tidak langsung menggerakkan motor; pengguna harus menekan
@@ -104,17 +111,37 @@ terbaru dicatat sebagai **Unreleased** sampai versi dan tag GitHub dibuat.
   maupun Fisik. Tes nada memakai protokol `H<indeks>,<ms>` dari sketch terbaru
   dan menyediakan indeks 0–10. Iringan sederhana mengikuti ketukan musik web
   setelah kalibrasi tempo 4 ketukan; ini bukan transkripsi melodi MP3.
-- Gestur di mode fisik benar-benar mengendalikan rel: satu jari menggerakkan
-  maju, dua jari mundur; kepalan mengangkat lengan servo dan telapak terbuka
-  mengembalikannya. Gerakan wayang di layar kini dipetakan ke rel fisik dengan
-  langkah kecil, dan gestur maju/mundur menggeser wayang virtual agar keduanya
-  tetap sinkron.
+- Gestur Wayang Fisik: satu jari mundur dan dua jari maju; kepalan mengangkat
+  lengan servo, telapak terbuka menurunkannya. Gerak wayang layar dipetakan ke
+  rel fisik dengan langkah kecil agar keduanya tetap sinkron.
+- Deteksi servo memakai rasio 2D untuk kelurusan jari dan toleransi tekukan
+  telunjuk dari beberapa arah. Status gestur kiri/kanan tampil di kepala panel.
+- Tombol **Angkat kedua lengan** dan **Turunkan kedua lengan** ditambahkan di
+  panel Wayang Fisik sebagai kontrol manual dan alat diagnosis servo fisik.
+- Kontrol lengan Wayang Virtual dikembalikan ke kontrol tongkat lengan biasa;
+  gestur servo khusus hanya berlaku di Wayang Fisik. Pemetaan kendali
+  kiri/kanan tetap dipertahankan.
+- Gestur servo Wayang Fisik dikembalikan ke pola sebelumnya: kepalan untuk
+  mengangkat lengan dan telapak terbuka untuk menurunkannya.
+- Mode fisik kini memakai input tongkat lengan kamera yang sama seperti Wayang
+  Virtual. Gestur kepalan/telapak hanya mengatur servo fisik; pose lengan layar
+  tidak lagi dipaksa ke target statis yang membuat gerak tampak kaku atau
+  tertekuk.
+- Petunjuk gestur servo selalu terlihat di panel Wayang Fisik, tidak lagi hanya
+  di dalam bagian "Gestur dan posisi" yang terlipat.
 
 ### Pengujian
 
 - Pemeriksaan sintaks JavaScript pada `main.js`, `tracking.js`, dan `i18n.js`.
 - Uji parser status dengan contoh balasan `ST X=.. Y=.. S=.. SY=..` dan format
   `SX=.. SY=..`, termasuk nilai kalibrasi yang hilang.
+- Uji alur sesi fisik dengan port serial tiruan dan landmark tangan sintetis:
+  gestur kepalan mengubah status menjadi "Lengan naik" dan mengirim
+  perintah servo; telapak mengirim perintah turun. Tombol manual juga diuji:
+  "Turunkan kedua lengan" mengirim `S1 0`/`S2 0`/`S3 0`/`S4 0`, dan "Angkat
+  kedua lengan" mengirim target ke kedua pasang servo. Ini bukan pengujian hardware.
+- Uji klasifikasi kepalan, satu jari, dua jari, telapak, dan pose lain
+  dari landmark sintetis.
 - Uji pembacaan batas dari balasan `ERR batas X maksimal 10.0`, pembatasan
   target, dan percobaan ulang tanpa menghentikan sesi.
 - Uji pemetaan gerak layar ke mm: satu jari menghasilkan target maju dan dua

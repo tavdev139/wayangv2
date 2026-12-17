@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=20261201-angklung-toolbar-spacing" />
+    <link rel="stylesheet" href="styles.css?v=20261217-physical-natural-rods" />
   </head>
   <body>
     <canvas id="stage" aria-label="Panggung wayang kulit" data-i18n-aria-label="stage.label"></canvas>
@@ -589,6 +589,11 @@
         <button id="physical-stop" class="btn physical-stop" type="button" aria-label="Hentikan permainan" data-i18n="physical.stop-short" data-i18n-aria-label="physical.stop">Stop</button>
       </div>
       <button id="physical-auto-shortcut" class="btn physical-auto-shortcut" type="button" data-i18n="physical.auto-shortcut" disabled>Mulai bermain otomatis</button>
+      <p class="physical-live-hint physical-servo-hint" data-i18n="physical.servo-hint">Kepalan: servo fisik naik · Telapak terbuka: servo fisik turun. Lengan di layar tetap mengikuti tongkat tangan seperti Wayang Virtual.</p>
+      <div class="physical-manual-arms" role="group" aria-label="Kontrol lengan manual" data-i18n-aria-label="physical.manual-arms-label">
+        <button id="physical-arms-up" class="btn small" type="button" data-i18n="physical.manual-up">Angkat kedua lengan</button>
+        <button id="physical-arms-down" class="btn small" type="button" data-i18n="physical.manual-down">Turunkan kedua lengan</button>
+      </div>
       <div class="physical-speed-control physical-speed-live">
         <div class="physical-speed-heading">
           <label for="physical-speed-live" data-i18n="physical.speed-label">Kecepatan maksimum rel</label>
@@ -602,10 +607,10 @@
       <details id="physical-live-details" class="physical-live-details">
         <summary data-i18n="physical.details">Gestur dan posisi</summary>
         <div class="physical-live-readings">
-          <p><span data-i18n="physical.left-hand">Tangan kiri · Rel Y</span><strong id="physical-left-gesture">—</strong><small id="physical-position-y">Y 0 mm</small></p>
-          <p><span data-i18n="physical.right-hand">Tangan kanan · Rel X</span><strong id="physical-right-gesture">—</strong><small id="physical-position-x">X 0 mm</small></p>
+          <p><span data-i18n="physical.left-hand">Tangan kiri · Rel Y</span><strong id="physical-left-gesture">—</strong><small id="physical-position-y">Y 0 mm</small><small id="physical-left-servo" data-i18n="physical.arm-down">Lengan turun</small></p>
+          <p><span data-i18n="physical.right-hand">Tangan kanan · Rel X</span><strong id="physical-right-gesture">—</strong><small id="physical-position-x">X 0 mm</small><small id="physical-right-servo" data-i18n="physical.arm-down">Lengan turun</small></p>
         </div>
-        <p class="physical-live-hint" data-i18n="physical.gesture-help">Wayang layar dan fisik bergerak bersama. 1 jari: maju · 2 jari: mundur · kepal: angkat lengan · telapak terbuka: turunkan lengan.</p>
+        <p class="physical-live-hint" data-i18n="physical.gesture-help">Lengan wayang layar mengikuti tongkat tangan seperti Wayang Virtual. Kepalan: servo fisik naik · telapak terbuka: servo fisik turun · 1 jari: mundur · 2 jari: maju.</p>
       </details>
     </aside>
 
@@ -650,6 +655,6 @@
       </div>
     </section>
 
-    <script type="module" src="main.js?v=20261201-webcam-keyboard-dance"></script>
+    <script type="module" src="main.js?v=20261217-physical-natural-rods"></script>
   </body>
 </html>

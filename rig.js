@@ -320,10 +320,12 @@ export class Puppet {
     const leftArm = sL[0] <= sR[0] ? 'L' : 'R';
     const useConfiguredRest = input.idle
       && (this.char.id === 'yudistira' || this.char.id === 'dewi-sinta');
-    const specs = useConfiguredRest ? {} : {
-      [leftArm]: input.arms?.left,
-      [leftArm === 'L' ? 'R' : 'L']: input.arms?.right,
-    };
+    const specs = useConfiguredRest
+      ? {}
+      : {
+        [leftArm]: input.arms?.left,
+        [leftArm === 'L' ? 'R' : 'L']: input.arms?.right,
+      };
 
     for (const side of ['L', 'R']) {
       const arm = this.arms[side];
